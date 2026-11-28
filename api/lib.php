@@ -179,6 +179,8 @@ function shMigrate(PDO $pdo): void {
   shAddColumn($pdo, 'members',      'student_until', "TEXT NOT NULL DEFAULT ''");
   shAddColumn($pdo, 'members',      'student_note',  "TEXT NOT NULL DEFAULT ''");
   shAddColumn($pdo, 'sales',        'member_id',     'INTEGER');
+  shAddColumn($pdo, 'members',      'pg_id',         'INTEGER NOT NULL DEFAULT 0');   // mã khách bên piGym, nếu nhập từ đó
+  $pdo->exec('CREATE INDEX IF NOT EXISTS idx_mem_pg ON members(pg_id)');
   shAddColumn($pdo, 'member_cards', 'via',           "TEXT NOT NULL DEFAULT 'app'");   // app | zalo
   shAddColumn($pdo, 'shift_closes', 'debt_cash',     'INTEGER NOT NULL DEFAULT 0');
   shAddColumn($pdo, 'shift_closes', 'debt_transfer', 'INTEGER NOT NULL DEFAULT 0');

@@ -717,12 +717,14 @@ addon(m, packs, dv){
 },
 
 /* ---------------- nhập danh sách cũ ---------------- */
-memImport(kq){
+memImport(kq, pg){
   const tt = r => r.error ? `<span class="badge${r.exists ? '' : ' bad'}">${esc(r.error)}</span>`
               : r.exists ? '<span class="badge warn">cập nhật hạn</span>' : '<span class="badge on">thêm mới</span>';
   return `<div class="wrap wide">
     <button class="lui" data-act="tab" data-id="members">‹ Hội viên</button>
-    <h2>Nhập hội viên từ Excel</h2>
+    <h2>Nhập hội viên</h2>
+    ${Views.pigym(pg)}
+    <h3 style="margin:22px 0 0">Dán từ Excel</h3>
     <p class="dim" style="margin:4px 0 12px">Bôi đen các dòng trong Excel / Google Sheet → Chép → dán vào ô dưới.
       Cần có <b>tên</b>; nên có <b>số điện thoại</b> và <b>ngày hết hạn</b> (dạng 02/12/2026). Thứ tự cột thế nào cũng được.
       Số ngắn vài chữ số được hiểu là mã vân tay.</p>
@@ -739,6 +741,32 @@ memImport(kq){
           <td>${ngayDep(r.end_date)}</td><td>${esc(r.package)}</td><td>${tt(r)}</td></tr>`).join('')}</tbody>
       </table></div>
       ${!kq.saved && (kq.add + kq.update) ? `<button class="btn pri" data-act="impSave">Nhập ${kq.add + kq.update} người</button>` : ''}` : ''}
+  </div>`;
+},
+
+/* Chuyển từ piGym: chọn file .json đã dựng từ báo cáo xuất của piGym. */
+pigym(pg){
+  pg = pg || {};
+  const k = pg.kq;
+  return `<div class="card pgcard">
+    <b>Chuyển từ phần mềm piGym</b>
+    <p class="dim" style="margin:4px 0 10px">Chọn file <b>pigym-nhap.json</b> (dựng từ báo cáo khách hàng + khách hàng – dịch vụ của piGym).
+      Mỗi khách vào kèm cả lịch sử gói; mã khách piGym thành mã vân tay. Nhập lại lần hai không bị trùng.</p>
+    ${pg.busy ? `<p><b>${esc(pg.busy)}</b></p>` : `<label class="btn ghost">📂 Chọn file piGym<input type="file" id="pgFile" accept=".json,application/json" hidden></label>`}
+    ${pg.err ? `<p class="bad" style="margin-top:8px">${esc(pg.err)}</p>` : ''}
+    ${k ? `<div style="margin-top:12px">
+        <b>${k.saved ? (pg.err ? 'Nhập dở — đã vào' : 'Đã nhập xong') : 'Sẽ nhập'}: ${k.add} khách mới · ${k.merge} gộp vào khách đã có · ${k.skip} bỏ qua (đã nhập rồi)</b>
+        <div class="dim">${k.ms} lượt gói · ${k.active} khách còn hạn${k.saved ? '' : ` · file làm ngày ${ngayDep(pg.made || '')}`}</div>
+        <p class="dim" style="margin:4px 0 0">Gói nhập vào không tính vào doanh thu hay két — tiền đó piGym đã thu.
+          Gộp = khách lễ tân đã tạo trên app, trùng cả số điện thoại lẫn tên.</p>
+        ${k.rows.length ? `<div class="tblwrap" style="margin-top:8px"><table>
+          <thead><tr><th>Mã</th><th>Tên</th><th>SĐT</th><th>Tập tới hết ngày</th><th>Lượt</th><th></th></tr></thead>
+          <tbody>${k.rows.sort((a, b) => a.end_date < b.end_date ? -1 : 1).map(r => `<tr><td>${r.code}</td><td>${esc(r.name)}</td>
+            <td>${esc(r.phone)}</td><td>${ngayDep(congNgay(r.end_date, -1))}</td><td>${r.n}</td>
+            <td>${r.merge ? '<span class="badge warn">gộp</span>' : ''}</td></tr>`).join('')}</tbody>
+        </table></div><div class="dim" style="margin-top:4px">Bảng chỉ liệt kê khách còn hạn. Ngày ở đây khớp cột NKT của piGym.</div>` : ''}
+        ${!k.saved && (k.add + k.merge) ? `<button class="btn pri" data-act="pgSave" style="margin-top:10px">Nhập ${k.add + k.merge} khách</button>` : ''}
+      </div>` : ''}
   </div>`;
 },
 
@@ -1592,8 +1620,9 @@ Object.assign(App, {
         break;
       }
       case 'memImport':
-        view.innerHTML = Views.memImport(this.data.imp);
+        view.innerHTML = Views.memImport(this.data.imp, this.pg);
         if (this._impText) document.getElementById('impText').value = this._impText;
+        this.noiPigym();
         break;
       case 'pos': {
         const [d, p] = await Promise.all([API.call('drawer'), API.call('products')]);
@@ -2528,6 +2557,7 @@ Object.assign(App, {
       anhTo: () => el.classList.toggle('to'),
       impPreview: () => this.nhapDs(true),
       impSave:    () => this.nhapDs(false),
+      pgSave:     () => this.chayPigym(false),
 
       /* bảng đếm tiền nhanh */
       dnCong: () => {
@@ -2742,6 +2772,44 @@ Object.assign(App, {
       this.data.goods = null;
       this.render();
     }catch(e){ toast(e.message, 'bad'); }
+  },
+
+  noiPigym(){
+    const f = document.getElementById('pgFile');
+    if (!f) return;
+    f.addEventListener('change', async () => {
+      const file = f.files && f.files[0];
+      if (!file) return;
+      let d;
+      try{ d = JSON.parse(await file.text()); }catch(e){ d = null; }
+      if (!d || d.src !== 'pigym' || !Array.isArray(d.members)){
+        this.pg = {err: 'File này không phải file nhập piGym.'};
+        return this.render();
+      }
+      this.pg = {members: d.members, made: d.made};
+      this.chayPigym(true);
+    });
+  },
+
+  /* Gửi từng phần 500 khách: file đủ 5.000 khách mà gửi một lần thì máy
+     chủ dễ quá giờ, đứt giữa chừng không biết đã ghi tới đâu. Từng phần ghi
+     trọn vẹn; đứt thì chọn lại file nhập tiếp — phần đã vào tự được bỏ qua. */
+  async chayPigym(xem){
+    const pg = this.pg, ds = pg.members, n = 500;
+    const kq = {add: 0, merge: 0, skip: 0, ms: 0, active: 0, rows: [], saved: !xem};
+    try{
+      for (let i = 0; i < ds.length; i += n){
+        pg.busy = `${xem ? 'Đang đọc thử' : 'Đang nhập'}… ${Math.min(i + n, ds.length)}/${ds.length} khách`;
+        pg.kq = null; this.render();
+        const r = await API.call('pigym_import', {members: ds.slice(i, i + n), preview: xem});
+        for (const k of ['add', 'merge', 'skip', 'ms', 'active']) kq[k] += r[k];
+        kq.rows.push(...r.rows);
+      }
+      pg.err = '';
+    }catch(e){ pg.err = e.message + (xem ? '' : ' — chọn lại file để nhập tiếp, phần đã vào sẽ tự bỏ qua.'); }
+    pg.busy = ''; pg.kq = kq;
+    if (!xem && !pg.err) toast(`Đã nhập ${kq.add + kq.merge} khách từ piGym`, 'ok');
+    this.render();
   },
 
   async nhapDs(xem){

@@ -994,6 +994,87 @@ case 'membership_del': {
   out(['ok' => true]);
 }
 
+/* Chuyển từ phần mềm piGym sang: một file JSON dựng sẵn từ hai báo cáo xuất
+   của piGym (danh sách khách + khách – dịch vụ), mỗi khách kèm cả lịch sử gói.
+   Máy gửi lên từng phần vài trăm khách cho nhẹ.
+
+   Nhập lại lần nữa không sinh trùng: khách đã nhập mang pg_id = mã piGym,
+   gặp lại thì bỏ qua. Khách lễ tân đã tạo tay trên app mà trùng cả số điện
+   thoại lẫn tên thì gộp vào người đó, không tạo người thứ hai.
+
+   Gói nhập vào là method 'import', close_id = 0: không chui vào két, không
+   tính doanh thu — tiền đó piGym đã thu. Giá vẫn ghi để xem lại lịch sử. */
+case 'pigym_import': {
+  $u   = shRequireManager();
+  $xem = (bool)inp('preview', true);
+  $ds  = inp('members', []);
+  if (!is_array($ds) || count($ds) > 1500) out(['ok' => false, 'error' => 'Gửi mỗi lần tối đa 1500 khách.'], 400);
+  $nay = shToday();
+
+  $goi = [];
+  foreach (db()->query('SELECT id, name FROM packages')->fetchAll() as $p) $goi[gKhongDau($p['name'])] = (int)$p['id'];
+  $timMa = db()->prepare('SELECT id FROM members WHERE pg_id = ?');
+  $timSo = db()->prepare('SELECT id, name_kd, fp_code, note FROM members WHERE phone = ? AND pg_id = 0');
+  $themKh = db()->prepare('INSERT INTO members (name, name_kd, phone, fp_code, note, pg_id, created_by, created_at)
+                           VALUES (?,?,?,?,?,?,?,?)');
+  $gop   = db()->prepare("UPDATE members SET pg_id = ?, fp_code = CASE WHEN fp_code = '' THEN ? ELSE fp_code END,
+                                  note = TRIM(note || CASE WHEN note = '' OR ? = '' THEN '' ELSE ' · ' END || ?) WHERE id = ?");
+  $themGoi = db()->prepare("INSERT INTO memberships (member_id, package_id, package_name, kind, days, start_date, end_date,
+                              price, method, employee_id, close_id, note, created_at) VALUES (?,?,?,?,?,?,?,?,'import',?,0,?,?)");
+
+  $kq = ['add' => 0, 'merge' => 0, 'skip' => 0, 'ms' => 0, 'active' => 0, 'rows' => []];
+  if (!$xem) db()->beginTransaction();
+  foreach ($ds as $m) {
+    $ma   = (int)($m['c'] ?? 0);
+    $ten  = trim((string)($m['n'] ?? ''));
+    $so   = shPhone((string)($m['p'] ?? ''));
+    $ghi  = trim((string)($m['note'] ?? ''));
+    $goiS = is_array($m['ms'] ?? null) ? $m['ms'] : [];
+    if ($ma <= 0 || $ten === '') { $kq['skip']++; continue; }
+    $kd = gKhongDau($ten);
+    $het = '';
+    foreach ($goiS as $g) if (gNgay((string)($g[3] ?? '')) && $g[3] > $het) $het = $g[3];
+
+    $timMa->execute([$ma]);
+    if ($timMa->fetchColumn()) { $kq['skip']++; continue; }
+    $cu = null;
+    if ($so !== '') {
+      $timSo->execute([$so]);
+      foreach ($timSo->fetchAll() as $r) if ($r['name_kd'] === $kd) { $cu = $r; break; }
+    }
+    $kq[$cu ? 'merge' : 'add']++;
+    $kq['ms'] += count($goiS);
+    if ($het > $nay) $kq['active']++;
+    if (count($kq['rows']) < 400 && $het > $nay)
+      $kq['rows'][] = ['code' => $ma, 'name' => $ten, 'phone' => $so,
+                       'end_date' => $het, 'n' => count($goiS), 'merge' => (bool)$cu];
+    if ($xem) continue;
+
+    if ($cu) {
+      $mid = (int)$cu['id'];
+      $gop->execute([$ma, (string)$ma, $ghi, $ghi, $mid]);
+    } else {
+      $themKh->execute([$ten, $kd, $so, (string)$ma, $ghi, $ma, (int)$u['id'], (int)($m['t'] ?? 0) ?: time()]);
+      $mid = (int)db()->lastInsertId();
+    }
+    foreach ($goiS as $g) {
+      /* [tên gói, loại, bắt đầu, hết tác dụng, số ngày, tiền, lúc đăng ký, ghi chú] */
+      if (!is_array($g) || !gNgay((string)($g[3] ?? ''))) continue;
+      $tenGoi = trim((string)$g[0]);
+      $loai   = ($g[1] ?? '') === 'congngay' ? 'congngay' : 'goi';
+      $bd     = gNgay((string)($g[2] ?? '')) ? (string)$g[2] : '';
+      $themGoi->execute([$mid, $goi[gKhongDau($tenGoi)] ?? null, $tenGoi, $loai, (int)($g[4] ?? 0), $bd, (string)$g[3],
+                         (int)($g[5] ?? 0), (int)$u['id'], (string)($g[7] ?? 'piGym'), (int)($g[6] ?? 0) ?: time()]);
+    }
+    gMemberRefresh($mid);
+  }
+  if (!$xem) {
+    db()->commit();
+    shAudit((int)$u['id'], 'pigym_import', "thêm {$kq['add']}, gộp {$kq['merge']}, bỏ {$kq['skip']}, {$kq['ms']} lượt gói");
+  }
+  out(['ok' => true, 'saved' => !$xem] + $kq);
+}
+
 /* Dán danh sách hội viên cũ từ Excel / Google Sheet. preview = true thì
    chỉ đọc thử và trả lại cho xem, chưa ghi gì — dán nhầm cột mà ghi luôn
    thì dọn ba trăm hồ sơ hỏng còn mệt hơn gõ tay. */
@@ -1674,7 +1755,7 @@ case 'revenue': {
      không mang kiểu số như cột thật — SQLite so số với chữ thì chữ luôn
      lớn hơn, nên điều kiện sai hết và lúc nào cũng ra 0. */
   $st = db()->prepare("SELECT COUNT(*) FROM (SELECT member_id, MIN(created_at) dau FROM memberships
-                        WHERE method IN ('cash','transfer') GROUP BY member_id)
+                        WHERE method IN ('cash','transfer','import') GROUP BY member_id)
                         WHERE dau >= CAST(? AS INTEGER) AND dau < CAST(? AS INTEGER)");
   $st->execute([$tu, $den]);
   $moi = (int)$st->fetchColumn();
