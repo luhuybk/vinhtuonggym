@@ -363,6 +363,7 @@ const App = {
       this.day  = null;
       return this.render();
     }
+    if (act === 'delEmp') return this.delEmp(el);
     if (act === 'editEmp'){
       const id = Number(el.dataset.id);
       this.editing = id ? this.data.emps.find(e => e.id === id) : null;
@@ -812,6 +813,20 @@ const App = {
       con.closest('.pick').classList.toggle('on', con.checked));
   },
 
+  /* Xoá nhân viên — bấm hai lần. Người đã có lịch sử thì máy chủ chỉ ẩn đi. */
+  async delEmp(el){
+    const nv = this.editing;
+    if (!nv || !this.hoiLai(el, `Xoá ${nv.name}? Bấm lần nữa`, 'Xoá nhân viên')) return;
+    el.disabled = true;
+    try{
+      const r = await API.call('employee_del', {id: nv.id});
+      toast(r.hard ? `Đã xoá ${nv.name}` : `Đã xoá ${nv.name} khỏi danh sách — lịch sử công / bán hàng vẫn giữ`, 'ok');
+      this.data.emps = null;
+      this.editing = null;
+      this.go('staff');
+    }catch(err){ el.disabled = false; toast(err.message, 'bad'); }
+  },
+
   async saveEmp(form){
     const f = new FormData(form);
     /* Cắt khoảng trắng hai đầu ngay từ đây. Máy chủ cũng cắt, nhưng cắt ở
@@ -829,6 +844,8 @@ const App = {
         phone: String(f.get('phone')).replace(/\D/g, ''),
         role:  f.get('role'),
         rate:  Number(String(f.get('rate') || '0').replace(',', '.').replace(/[^\d.]/g,'')) || 0,
+        /* Thâm niên gõ theo đồng ("2.000", "2k", "2" = 2.000đ), lưu theo nghìn như hệ số. */
+        seniority: doiTien(f.get('seniority')) / 1000,
         password: pin || undefined,
         active: id ? (f.get('active') ? 1 : 0) : 1,
         departments: [...form.querySelectorAll('[name="dept"]:checked')].map(i => Number(i.value))

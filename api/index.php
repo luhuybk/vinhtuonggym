@@ -1394,8 +1394,8 @@ case 'shifts': {
 
 case 'employees': {
   shRequireManager();
-  $rows = db()->query('SELECT id, name, phone, role, rate, active FROM employees
-                        ORDER BY active DESC, name')->fetchAll();
+  $rows = db()->query('SELECT id, name, phone, role, rate, seniority, active, created_at FROM employees
+                        WHERE deleted = 0 ORDER BY active DESC, name')->fetchAll();
 
   /* Bộ phận của từng người, lấy một lượt rồi ghép — hỏi riêng cho mỗi
      người thì mười lăm người là mười lăm lượt hỏi cơ sở dữ liệu. */
@@ -1407,6 +1407,8 @@ case 'employees': {
     $r['id']     = (int)$r['id'];
     $r['active'] = (int)$r['active'];
     $r['rate']   = (float)$r['rate'];
+    $r['seniority']  = (float)$r['seniority'];
+    $r['created_at'] = (int)$r['created_at'];
     $r['departments'] = $theoNguoi[$r['id']] ?? [];
   }
   unset($r);
@@ -1541,13 +1543,15 @@ case 'employee_save': {
       if (inp('rate') !== null)
         db()->prepare('UPDATE employees SET rate = ? WHERE id = ?')
             ->execute([max(0.0, (float)inp('rate')), $id]);
+      if (inp('seniority') !== null) shDatThamNien($id, max(0.0, (float)inp('seniority')));
       if ($pin !== '')
         db()->prepare('UPDATE employees SET pin_hash = ? WHERE id = ?')->execute([shMakePin($pin), $id]);
     } else {
       if ($pin === '') out(['ok' => false, 'error' => 'Người mới thì phải đặt mật khẩu.'], 400);
-      db()->prepare('INSERT INTO employees (name, phone, pin_hash, role, active, created_at)
-                     VALUES (?,?,?,?,1,?)')
-          ->execute([$name, $phone, shMakePin($pin), $role, time()]);
+      db()->prepare('INSERT INTO employees (name, phone, pin_hash, role, active, created_at, rate, seniority)
+                     VALUES (?,?,?,?,1,?,?,?)')
+          ->execute([$name, $phone, shMakePin($pin), $role, time(),
+                     max(0.0, (float)inp('rate', 0)), max(0.0, (float)inp('seniority', 0))]);
       $id = (int)db()->lastInsertId();
     }
   } catch (PDOException $e) {
@@ -1568,6 +1572,62 @@ case 'employee_save': {
      cho họ xem, để lúc nhân viên báo "vào không được" thì đối chiếu được
      ngay chứ không phải đoán. */
   out(['ok' => true, 'id' => $id, 'phone' => $phone]);
+}
+
+/* Xoá nhân viên. Người chưa có chút dữ liệu nào (tạo nhầm, tạo thử) thì
+   xoá hẳn. Người đã chấm công, bán hàng, có bảng lương… thì không xoá dòng
+   đi được — bảng công, biên bản chốt ca, lịch sử bán còn trỏ tới tên họ —
+   nên ẩn khỏi danh sách (deleted = 1), khoá đăng nhập và nhả số điện thoại
+   ra để dùng cho người khác. */
+case 'employee_del': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT id, name, role FROM employees WHERE id = ? AND deleted = 0');
+  $st->execute([$id]);
+  $e = $st->fetch();
+  if (!$e) out(['ok' => false, 'error' => 'Không còn nhân viên này.'], 404);
+  if ((int)$e['id'] === (int)$u['id']) out(['ok' => false, 'error' => 'Không tự xoá tài khoản của chính mình được.'], 400);
+  if (in_array($e['role'], ['owner', 'manager'], true) && $u['role'] !== 'owner')
+    out(['ok' => false, 'error' => 'Chỉ chủ mới xoá được tài khoản chủ / quản lý.'], 403);
+  if ($e['role'] === 'owner') {
+    $st = db()->prepare("SELECT COUNT(*) FROM employees WHERE role = 'owner' AND active = 1 AND deleted = 0 AND id <> ?");
+    $st->execute([$id]);
+    if ((int)$st->fetchColumn() === 0) out(['ok' => false, 'error' => 'Đây là chủ duy nhất — không xoá được.'], 400);
+  }
+
+  /* Có dữ liệu ở bảng nào thì không xoá hẳn. */
+  $coDuLieu = false;
+  foreach (['attendance', 'assignments', 'payroll_items', 'payroll_published', 'memberships', 'sales', 'expenses',
+            'stock_moves', 'shift_closes', 'shift_checks', 'debt_payments'] as $b) {
+    $st = db()->prepare("SELECT 1 FROM $b WHERE employee_id = ? LIMIT 1");
+    $st->execute([$id]);
+    if ($st->fetchColumn()) { $coDuLieu = true; break; }
+  }
+  $xoaHan = false;
+  if (!$coDuLieu) {
+    $pdo = db();
+    $pdo->beginTransaction();
+    try {
+      $pdo->prepare('DELETE FROM attendance_edits WHERE requested_by = ?')->execute([$id]);
+      $pdo->prepare('UPDATE attendance_edits SET decided_by = NULL WHERE decided_by = ?')->execute([$id]);
+      $pdo->prepare('UPDATE audit_log SET employee_id = NULL WHERE employee_id = ?')->execute([$id]);
+      $pdo->prepare('DELETE FROM employees WHERE id = ?')->execute([$id]);
+      $pdo->commit();
+      $xoaHan = true;
+    } catch (PDOException $ex) {       /* còn chỗ nào trỏ tới — ẩn thay vì xoá */
+      $pdo->rollBack();
+    }
+  }
+  if (!$xoaHan) {
+    db()->prepare('UPDATE employees SET deleted = 1, active = 0, phone = NULL WHERE id = ?')->execute([$id]);
+    db()->prepare('DELETE FROM sessions WHERE employee_id = ?')->execute([$id]);
+    /* Lịch đăng ký / xếp ca từ hôm nay trở đi thì bỏ — người đã xoá không
+       còn đứng trong lịch. Ca đã qua giữ nguyên cho bảng công. */
+    db()->prepare('DELETE FROM availability WHERE employee_id = ? AND work_date >= ?')->execute([$id, shToday()]);
+    db()->prepare('DELETE FROM assignments WHERE employee_id = ? AND work_date > ?')->execute([$id, shToday()]);
+  }
+  shAudit((int)$u['id'], 'employee_del', "#$id {$e['name']}" . ($xoaHan ? '' : ' (ẩn, còn lịch sử)'));
+  out(['ok' => true, 'hard' => $xoaHan]);
 }
 
 /* Hội viên, quầy bán, chốt ca — để riêng một file cho file này khỏi phình
@@ -1684,7 +1744,7 @@ function shSavePhoto(string $dataUrl, int $employeeId, string $kind): ?string {
    cách tính — hai nơi tính hai kiểu là sớm muộn lệch nhau. */
 function shBangLuong(int $eid, string $month, $bpMuon = null): array {
 
-  $st = db()->prepare('SELECT id, name, rate FROM employees WHERE id = ?');
+  $st = db()->prepare('SELECT id, name, rate, seniority FROM employees WHERE id = ?');
   $st->execute([$eid]);
   $emp = $st->fetch();
   if (!$emp) out(['ok' => false, 'error' => 'Không có nhân viên này.'], 404);
@@ -1743,6 +1803,16 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
     if ($id === -1) return 'Chưa ghi bộ phận';
     return isset($tenBp[$id]) ? $tenBp[$id] : 'Bộ phận đã xoá';
   };
+
+  /* Người làm hai bên: tháng mới mở lần đầu mà có thâm niên thì dựng sẵn
+     dòng thâm niên ở "Khoản chung" (tính trên tổng giờ cả tháng). */
+  if ($tach && !$tatCa && (float)$emp['seniority'] > 0) {
+    db()->prepare("INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
+                   VALUES (?,?,'Thâm niên','hours',0,0,?,99,?)")
+        ->execute([$eid, $month, (float)$emp['seniority'], time()]);
+    $st->execute([$eid, $month]);
+    $tatCa = $st->fetchAll();
+  }
 
   $tabs = [];
   $bpXem = null;
@@ -1840,8 +1910,9 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
     } else {
       $ins->execute([$eid, $month, 'Lương cứng', 'hours', 0, (float)$emp['rate'], $t++, $now]);
     }
-    /* Thâm niên tính trên tổng giờ, không thuộc bên nào. */
-    $ins->execute([$eid, $month, 'Thâm niên', 'hours', 0, 0, $t++, $now]);
+    /* Thâm niên tính trên tổng giờ, không thuộc bên nào — hệ số lấy mức thâm
+       niên đặt ở màn Nhân viên. */
+    $ins->execute([$eid, $month, 'Thâm niên', 'hours', 0, (float)$emp['seniority'], $t++, $now]);
 
     $st->execute([$eid, $month]);
     $items = $st->fetchAll();
@@ -1970,4 +2041,23 @@ function shLuongDaGui(int $eid, string $month): ?array {
   if (!$r) return null;
   return ['at' => (int)$r['published_at'], 'seen_at' => (int)$r['seen_at'], 'total' => (float)$r['total'],
           'changed' => shLuongDau(shBangLuongDu($eid, $month)) !== $r['sig']];
+}
+
+/* Đổi mức thâm niên của một người: ghi vào hồ sơ, và sửa luôn dòng "Thâm
+   niên" trong bảng lương từ tháng này trở đi (tháng cũ đã trả, giữ nguyên).
+   Tháng này đã có bảng lương mà chưa có dòng thâm niên thì thêm vào. */
+function shDatThamNien(int $eid, float $muc): void {
+  $pdo = db();
+  $pdo->prepare('UPDATE employees SET seniority = ? WHERE id = ?')->execute([$muc, $eid]);
+  $thang = date('Y-m');
+  $pdo->prepare("UPDATE payroll_items SET rate = ? WHERE employee_id = ? AND month >= ?
+                  AND label = 'Thâm niên' AND source = 'hours'")->execute([$muc, $eid, $thang]);
+  if ($muc <= 0) return;
+  $st = $pdo->prepare("SELECT COUNT(*), SUM(label = 'Thâm niên' AND source = 'hours'), COALESCE(MAX(sort), 0)
+                         FROM payroll_items WHERE employee_id = ? AND month = ?");
+  $st->execute([$eid, $thang]);
+  [$co, $tn, $sort] = $st->fetch(PDO::FETCH_NUM);
+  if ((int)$co > 0 && !(int)$tn)
+    $pdo->prepare("INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
+                   VALUES (?,?,'Thâm niên','hours',0,0,?,?,?)")->execute([$eid, $thang, $muc, (int)$sort + 1, time()]);
 }

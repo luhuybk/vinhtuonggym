@@ -187,6 +187,11 @@ function shMigrate(PDO $pdo): void {
   shAddColumn($pdo, 'shift_closes', 'pg_count',      'INTEGER NOT NULL DEFAULT -1');
   shAddColumn($pdo, 'shift_closes', 'pg_app',        'INTEGER NOT NULL DEFAULT -1');
   shAddColumn($pdo, 'memberships',  'pg_ok',         'INTEGER NOT NULL DEFAULT 0');
+  /* Thâm niên: tiền cộng thêm mỗi giờ công (nghìn đồng, như rate) — mỗi
+     người một mức, chủ nâng dần theo thời gian làm. deleted = đã xoá khỏi
+     danh sách nhưng còn lịch sử (chấm công, bán hàng…) nên giữ lại dòng. */
+  shAddColumn($pdo, 'employees',    'seniority',     'REAL NOT NULL DEFAULT 0');
+  shAddColumn($pdo, 'employees',    'deleted',       'INTEGER NOT NULL DEFAULT 0');
   $pdo->exec('CREATE INDEX IF NOT EXISTS idx_mem_pg ON members(pg_id)');
   shAddColumn($pdo, 'member_cards', 'via',           "TEXT NOT NULL DEFAULT 'app'");   // app | zalo
   shAddColumn($pdo, 'shift_closes', 'debt_cash',     'INTEGER NOT NULL DEFAULT 0');
@@ -251,7 +256,7 @@ function shChuTheoCauHinh(PDO $pdo): void {
   $dau = sha1(SH_OWNER_PHONE . '|' . SH_OWNER_PIN);
   $st = $pdo->query("SELECT value FROM settings WHERE key = 'owner_cfg'");
   if ($st->fetchColumn() === $dau) return;
-  $chu = (int)$pdo->query("SELECT id FROM employees WHERE role = 'owner' ORDER BY id LIMIT 1")->fetchColumn();
+  $chu = (int)$pdo->query("SELECT id FROM employees WHERE role = 'owner' AND deleted = 0 ORDER BY id LIMIT 1")->fetchColumn();
   if ($chu) {
     $so = shPhone(SH_OWNER_PHONE);
     $st = $pdo->prepare('SELECT id FROM employees WHERE phone = ? AND id <> ?');

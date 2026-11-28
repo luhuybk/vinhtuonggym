@@ -6,6 +6,14 @@ const esc = s => String(s == null ? '' : s)
 
 /* Tiền lương: hệ số và giá trị gõ theo NGHÌN đồng (18 = 18.000đ/giờ), nhưng
    thành tiền hiện đủ đồng cho ai đọc cũng hiểu: 17,9 → 17.900đ. */
+/* "1 năm 3 tháng" kể từ ngày vào làm — để chủ cân mức thâm niên. */
+const thoiGianLam = ts => {
+  const a = new Date(ts * 1000), b = new Date();
+  let m = (b.getFullYear() - a.getFullYear()) * 12 + b.getMonth() - a.getMonth() - (b.getDate() < a.getDate() ? 1 : 0);
+  if (m < 1) return 'chưa tới 1 tháng';
+  const y = Math.floor(m / 12); m %= 12;
+  return [y ? y + ' năm' : '', m ? m + ' tháng' : ''].filter(Boolean).join(' ');
+};
 const tienLuong = n => Math.round((n || 0) * 1000).toLocaleString('vi-VN') + 'đ';
 
 /* "7.5" giờ đọc khó hơn "7g30" khi nói chuyện lương. */
@@ -532,7 +540,7 @@ staff(rows, depts){
       <div class="grow">
         <b>${esc(r.name)}</b>${r.role !== 'staff' ? ` <span class="badge">${esc({manager: 'Quản lý', owner: 'Chủ', counter: '🖥 Máy quầy'}[r.role] || r.role)}</span>` : ''}
         <div class="dim">${esc(r.phone)}
-          ${r.rate ? ' · hệ số ' + r.rate : ''}</div>
+          ${r.rate ? ' · hệ số ' + r.rate : ''}${r.seniority ? ' · thâm niên +' + tienLuong(r.seniority) + '/giờ' : ''}</div>
         <div class="slots" style="margin-top:5px">
           ${r.departments.length
             ? r.departments.map(id => `<span class="slot done">${esc(tenBp[id] || '?')}</span>`).join('')
@@ -593,6 +601,14 @@ staffEdit(e, depts){
         <label>Hệ số — tiền một giờ công (nghìn đồng)</label>
         <input name="rate" type="text" inputmode="decimal" value="${e.rate || ''}" placeholder="0">
       </div>
+      <div class="field">
+        <label>Thâm niên — cộng thêm mỗi giờ công (đồng)</label>
+        <input name="seniority" type="text" inputmode="numeric" value="${e.seniority ? Math.round(e.seniority * 1000).toLocaleString('vi-VN') : ''}"
+               placeholder="ví dụ 2.000" autocomplete="off">
+        <p class="dim" style="margin:6px 0 0">Mỗi người một mức, nâng dần theo thời gian làm. Bảng lương tự có dòng
+          <b>Thâm niên</b> = tổng giờ công × mức này (đổi mức thì tính từ tháng này, tháng cũ giữ nguyên).${e.created_at
+          ? `<br>Vào làm từ <b>${new Date(e.created_at * 1000).toLocaleDateString('vi-VN')}</b> · ${thoiGianLam(e.created_at)}.` : ''}</p>
+      </div>
 
       <div class="card">
         <h3>Làm được bộ phận nào</h3>
@@ -626,6 +642,10 @@ staffEdit(e, depts){
 
       <button class="btn pri" type="submit">${moi ? 'Thêm' : 'Lưu'}</button>
     </form>
+    ${moi || (API.user && e.id === API.user.id) ? '' : `
+      <button class="btn ghost" data-act="delEmp" data-id="${e.id}" style="margin-top:18px;color:var(--bad)">Xoá nhân viên</button>
+      <p class="dim" style="margin:6px 0 0">Người đã chấm công / bán hàng thì lịch sử (bảng công, biên bản chốt ca, bảng lương cũ)
+        vẫn giữ tên họ — chỉ biến khỏi danh sách và không đăng nhập được nữa. Nghỉ tạm thì bỏ tick “Còn đang làm” thay vì xoá.</p>`}
   </div>`;
 },
 
