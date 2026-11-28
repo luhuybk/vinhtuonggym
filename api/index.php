@@ -149,7 +149,14 @@ case 'qr_code': {
   $saved = shSetting('kiosk_token_hash', '');
   $laMayQuay = $kiosk !== '' && $saved !== '' && hash_equals($saved, hash('sha256', $kiosk));
 
-  if (!$laMayQuay) shRequireManager();
+  /* Tài khoản Máy quầy cũng xem được: nó nằm sẵn trên máy tính ở quầy, đúng
+     chỗ nhân viên đứng nhìn mã. Nhân viên thường thì không — xem được mã
+     trên điện thoại riêng là chấm công từ nhà được. */
+  if (!$laMayQuay) {
+    $u = shRequireUser();
+    if (!in_array($u['role'], ['manager', 'owner', 'counter'], true))
+      shFail('Mã chấm công chỉ hiện ở máy quầy.', 403);
+  }
 
   $now = time();
   $w   = shWindow($now);

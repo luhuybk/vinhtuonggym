@@ -67,7 +67,7 @@ function veBangLuong(d, tenQuan){
   c.fillText('KHOẢN', x.khoan, y);
   c.textAlign = 'right';
   c.fillText('GIÁ TRỊ', x.qty, y);
-  c.fillText('HỆ SỐ',  x.rate, y);
+  c.fillText('HỆ SỐ (K)',  x.rate, y);
   c.fillText('THÀNH TIỀN', x.tien, y);
   c.textAlign = 'left';
 
@@ -94,7 +94,7 @@ function veBangLuong(d, tenQuan){
     c.fillText(r.qty ? so(r.qty) : '—', x.qty, y - 12);
     c.fillText(r.rate ? so(r.rate) : '—', x.rate, y - 12);
     c.fillStyle = '#101828'; font(15, true);
-    c.fillText(r.amount ? so(r.amount) : '—', x.tien, y - 12);
+    c.fillText(r.amount ? tienLuong(r.amount) : '—', x.tien, y - 12);
     c.textAlign = 'left';
 
     c.strokeStyle = '#eef1f6';
@@ -109,7 +109,7 @@ function veBangLuong(d, tenQuan){
   c.fillText('TỔNG LƯƠNG', le + 16, y);
   c.textAlign = 'right';
   font(24, true); c.fillStyle = '#1a7f4b';
-  c.fillText(so(d.total), x.tien - 16, y + 3);
+  c.fillText(tienLuong(d.total), x.tien - 16, y + 3);
   c.textAlign = 'left';
 
   /* chân trang */

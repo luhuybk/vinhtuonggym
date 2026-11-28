@@ -289,7 +289,8 @@ const App = {
     /* Máy tính ở quầy: chỉ quầy và hội viên — không chấm công, không có công. */
     const items = API.user && API.user.role === 'counter'
       ? [{id:'pos',      icon:'🧾', label:'Quầy'},
-         {id:'members',  icon:'🏋', label:'Hội viên'}]
+         {id:'members',  icon:'🏋', label:'Hội viên'},
+         {id:'kiosk',    icon:'🔢', label:'Mã chấm công'}]
       : API.isManager()
       ? [{id:'today',    icon:'👥', label:'Hôm nay'},
          {id:'members',  icon:'🏋', label:'Hội viên'},
@@ -994,11 +995,9 @@ const App = {
         const rate = doiSo(tr.querySelector('[data-f="rate"]').value);
         const tien = Math.round(qty * rate * 10) / 10;
         tong += tien;
-        tr.querySelector('[data-tien]').textContent =
-          tien ? tien.toLocaleString('vi-VN', {maximumFractionDigits:1}) : '';
+        tr.querySelector('[data-tien]').textContent = tien ? tienLuong(tien) : '';
       });
-      document.getElementById('tongLuong').textContent =
-        tong.toLocaleString('vi-VN', {maximumFractionDigits:1});
+      document.getElementById('tongLuong').textContent = tienLuong(tong);
     };
 
     bang.querySelectorAll('.o').forEach(o => {
@@ -1022,11 +1021,10 @@ const App = {
             employee_id: this.emp, month: this.data.pay.month,
             department_id: this.data.pay.split ? this.data.pay.department_id : undefined
           });
-          document.getElementById('tongLuong').textContent =
-            this.data.pay.total.toLocaleString('vi-VN', {maximumFractionDigits:1});
+          document.getElementById('tongLuong').textContent = tienLuong(this.data.pay.total);
           const moi = this.data.pay.rows.find(r => r.id === Number(tr.dataset.id));
           if (moi) tr.querySelector('[data-tien]').textContent =
-            moi.amount ? moi.amount.toLocaleString('vi-VN', {maximumFractionDigits:1}) : '';
+            moi.amount ? tienLuong(moi.amount) : '';
         }catch(e){ toast(e.message, 'bad'); }
       });
     });
@@ -1056,12 +1054,12 @@ const App = {
     const dong = [
       [q('Bảng lương'), q(d.employee.name), q('tháng ' + d.month),
        q(d.split ? d.department : '')].join(','),
-      ['Khoản','Giá trị','Hệ số','Thành tiền','Ghi chú'].map(q).join(',')
+      ['Khoản','Giá trị','Hệ số (nghìn)','Thành tiền (đồng)','Ghi chú'].map(q).join(',')
     ];
     for (const r of d.rows)
-      dong.push([q(r.label), q(so(r.qty)), q(so(r.rate)), q(so(r.amount)),
+      dong.push([q(r.label), q(so(r.qty)), q(so(r.rate)), q(Math.round(r.amount * 1000)),
                  q(r.note || '')].join(','));
-    dong.push([q('Tổng lương'), q(''), q(''), q(so(d.total)), q('')].join(','));
+    dong.push([q('Tổng lương'), q(''), q(''), q(Math.round(d.total * 1000)), q('')].join(','));
 
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + dong.join('\n')],

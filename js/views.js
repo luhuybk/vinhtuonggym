@@ -4,6 +4,10 @@
 const esc = s => String(s == null ? '' : s)
   .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 
+/* Tiền lương: hệ số và giá trị gõ theo NGHÌN đồng (18 = 18.000đ/giờ), nhưng
+   thành tiền hiện đủ đồng cho ai đọc cũng hiểu: 17,9 → 17.900đ. */
+const tienLuong = n => Math.round((n || 0) * 1000).toLocaleString('vi-VN') + 'đ';
+
 /* "7.5" giờ đọc khó hơn "7g30" khi nói chuyện lương. */
 const gio = h => {
   const m = Math.round((h || 0) * 60);
@@ -680,7 +684,7 @@ payroll(d, dsNhanVien){
                   value="${r.qty || ''}" placeholder="0">`}</td>
       <td><input class="o num" data-f="rate" inputmode="decimal"
                  value="${r.rate || ''}" placeholder="0"></td>
-      <td class="num tien" data-tien>${r.amount ? so(r.amount) : ''}</td>
+      <td class="num tien" data-tien>${r.amount ? tienLuong(r.amount) : ''}</td>
       <td><input class="o" data-f="note" value="${esc(r.note || '')}"
                  placeholder="—"></td>
       <td><button class="xoa" data-act="payDel" data-id="${r.id}"
@@ -704,7 +708,7 @@ payroll(d, dsNhanVien){
     ${d.split ? `<div class="chips">
       ${d.tabs.map(t => `<button class="chip${t.id === d.department_id ? ' on' : ''}${
           t.total ? ' dem' : ''}" data-act="payBp" data-id="${t.id}"
-         >${esc(t.name)}${t.total ? `<i>${so(t.total)}</i>` : ''}</button>`).join('')}
+         >${esc(t.name)}${t.total ? `<i>${tienLuong(t.total)}</i>` : ''}</button>`).join('')}
     </div>` : ''}
 
     <div class="card hscard">
@@ -718,7 +722,7 @@ payroll(d, dsNhanVien){
     <div class="card guicard${d.published ? (d.published.changed ? ' canh' : ' da') : ''}">
       ${d.published ? `<div class="grow">
           <b>${d.published.changed ? '⚠ Đã sửa sau khi gửi' : '✓ Đã gửi cho ' + esc(d.employee.name)}</b>
-          <div class="dim">Gửi lúc ${ngayGio(d.published.at)} · ${so(d.published.total)}${
+          <div class="dim">Gửi lúc ${ngayGio(d.published.at)} · ${tienLuong(d.published.total)}${
             d.published.seen_at ? ` · đã xem ${ngayGio(d.published.seen_at)}` : ' · chưa xem'}${
             d.published.changed ? ' — nhân viên vẫn thấy bảng cũ' : ''}</div></div>
         ${d.published.changed ? '<button class="btn pri nho" data-act="payPublish">Gửi lại</button>' : ''}
@@ -731,13 +735,13 @@ payroll(d, dsNhanVien){
     <div class="tblwrap">
       <table class="luong" id="bangLuong">
         <thead><tr>
-          <th class="khoancol">Khoản</th><th class="num">Giá trị</th><th class="num">Hệ số</th>
+          <th class="khoancol">Khoản</th><th class="num">Giá trị</th><th class="num" title="theo nghìn đồng: 18 = 18.000đ">Hệ số (k)</th>
           <th class="num">Thành tiền</th><th>Ghi chú</th><th></th>
         </tr></thead>
         <tbody>${hang}</tbody>
         <tfoot><tr>
           <th colspan="3">Tổng lương</th>
-          <td class="num tong" id="tongLuong">${so(d.total)}</td><td colspan="2"></td>
+          <td class="num tong" id="tongLuong">${tienLuong(d.total)}</td><td colspan="2"></td>
         </tr></tfoot>
       </table>
     </div>
@@ -755,7 +759,7 @@ payroll(d, dsNhanVien){
       ${d.can_copy ? `<button class="btn" data-act="payCopy">Chép từ tháng trước</button>` : ''}
     </div>
     <details class="hd" style="margin-top:10px"><summary>Hướng dẫn</summary><p>
-      Gõ thẳng vào ô rồi bấm ra ngoài là lưu.
+      Gõ thẳng vào ô rồi bấm ra ngoài là lưu. Hệ số và giá trị gõ theo <b>nghìn đồng</b> (18 = 18.000đ/giờ, thưởng 500 = 500.000đ); thành tiền hiện đủ đồng.
       ${d.split
         ? `Mọi dòng thêm ở đây đều thuộc bảng <b>${esc(d.department)}</b> — thưởng
            của bên nào thì nằm trong bảng bên đó. Nút <b>Gửi bảng này</b> xuất
@@ -790,13 +794,13 @@ luongToi(ds, chon, d){
         <div class="dim">${b.split ? 'Bảng ' + esc(b.department) + ' · ' : ''}${b.tab_hours != null ? so(b.tab_hours) : so(b.hours)} giờ công</div></div>
         <button class="btn ghost nho" data-act="luongAnh" data-id="${i}">🖼 Lưu ảnh</button></div>
       <div class="tblwrap"><table class="luong">
-        <thead><tr><th class="khoancol">Khoản</th><th class="num">Giá trị</th><th class="num">Hệ số</th><th class="num">Thành tiền</th></tr></thead>
+        <thead><tr><th class="khoancol">Khoản</th><th class="num">Giá trị</th><th class="num">Hệ số (k)</th><th class="num">Thành tiền</th></tr></thead>
         <tbody>${b.rows.map(r => `<tr><td class="khoancol">${esc(r.label)}${r.note ? `<div class="dim">${esc(r.note)}</div>` : ''}</td>
           <td class="num">${r.qty ? so(r.qty) : ''}</td><td class="num">${r.rate ? so(r.rate) : ''}</td>
-          <td class="num tien">${r.amount ? so(r.amount) : ''}</td></tr>`).join('')}</tbody>
-        <tfoot><tr><th colspan="3">Tổng lương</th><td class="num tong">${so(b.total)}</td></tr></tfoot>
+          <td class="num tien">${r.amount ? tienLuong(r.amount) : ''}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><th colspan="3">Tổng lương</th><td class="num tong">${tienLuong(b.total)}</td></tr></tfoot>
       </table></div></div>`).join('') +
-      (d.sheets.length > 1 ? `<div class="card"><b>Tổng cả tháng: ${so(d.total)}</b></div>` : '') +
+      (d.sheets.length > 1 ? `<div class="card"><b>Tổng cả tháng: ${tienLuong(d.total)}</b></div>` : '') +
       `<p class="dim" style="margin-top:8px">Chủ gửi lúc ${ngayGio(d.at)}. Thấy sai thì báo chủ / quản lý.</p>` : ''}
   </div>`;
 },

@@ -901,3 +901,10 @@ details.hd>summary::-webkit-details-marker{display:none}
 details.hd>summary::before{content:'ⓘ';font-size:13px}
 details.hd[open]>summary{color:var(--tx2)}
 details.hd>p,details.hd>div{color:var(--tx3);font-size:13px;margin:6px 0 0;line-height:1.5}
+
+/* Mã chấm công ở Quầy */
+.macc{display:flex;align-items:center;gap:12px;width:100%;text-align:left;flex-wrap:wrap}
+.macc .grow{display:flex;flex-direction:column}
+.macc b{font-size:30px;font-weight:800;letter-spacing:3px;font-variant-numeric:tabular-nums;color:var(--acc)}
+.macc-con{width:64px;height:5px;border-radius:9px;background:var(--bg4);overflow:hidden}
+.macc-con i{display:block;height:100%;width:100%;background:var(--acc)}
