@@ -605,8 +605,9 @@ staffEdit(e, depts){
         <label>Vai trò</label>
         <select name="role">
           <option value="staff"${e.role==='staff'||!e.role?' selected':''}>Nhân viên</option>
+          ${API.user && API.user.role === 'owner' || e.role === 'manager' || e.role === 'owner' ? `
           <option value="manager"${e.role==='manager'?' selected':''}>Quản lý</option>
-          <option value="owner"${e.role==='owner'?' selected':''}>Chủ</option>
+          <option value="owner"${e.role==='owner'?' selected':''}>Chủ</option>` : ''}
           <option value="counter"${e.role==='counter'?' selected':''}>Máy quầy (máy tính ở quầy)</option>
         </select>
         <p class="dim" style="margin:6px 0 0">Máy quầy: đăng nhập trên máy tính ở quầy để bán hàng, nhận ca / chốt ca giúp

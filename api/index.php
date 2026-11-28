@@ -1491,6 +1491,9 @@ case 'payroll_copy': {
   $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', ''))
          ? (string)inp('month') : date('Y-m');
   if (!$eid) out(['ok' => false, 'error' => 'Chưa chọn nhân viên.'], 400);
+  $st = db()->prepare('SELECT 1 FROM employees WHERE id = ?');
+  $st->execute([$eid]);
+  if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Không có nhân viên này.'], 404);
 
   $truoc = date('Y-m', strtotime($month . '-01 -1 month'));
 
@@ -1542,6 +1545,9 @@ case 'payroll_add': {
   $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', ''))
          ? (string)inp('month') : date('Y-m');
   if (!$eid) out(['ok' => false, 'error' => 'Chưa chọn nhân viên.'], 400);
+  $st = db()->prepare('SELECT 1 FROM employees WHERE id = ?');
+  $st->execute([$eid]);
+  if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Không có nhân viên này.'], 404);
 
   $st = db()->prepare('SELECT COALESCE(MAX(sort), 0) + 1 FROM payroll_items
                         WHERE employee_id = ? AND month = ?');
@@ -1660,8 +1666,38 @@ case 'employee_save': {
   $phone= shPhone((string)inp('phone', ''));
   /* 'counter' = tài khoản máy tính ở quầy: bán hàng, nhận / chốt ca giúp
      nhân viên đang trong ca, nhưng không chấm công, không có lương. */
-  $role = in_array(inp('role'), ['staff', 'manager', 'owner', 'counter'], true) ? (string)inp('role') : 'staff';
+  $role = in_array(inp('role'), ['staff', 'manager', 'owner', 'counter'], true) ? (string)inp('role') : null;
   $pin  = shPass((string)inp('password', inp('pin', '')));
+  $laChu = $u['role'] === 'owner';
+
+  /* Tài khoản đang sửa. Không gửi vai trò thì GIỮ vai trò cũ — trước đây
+     mặc định về 'staff', nên một lần lưu thiếu trường là chủ tự hạ mình
+     thành nhân viên và mất hết quyền. */
+  $cu = null;
+  if ($id > 0) {
+    $st = db()->prepare('SELECT id, role, active FROM employees WHERE id = ?');
+    $st->execute([$id]);
+    $cu = $st->fetch();
+    if (!$cu) out(['ok' => false, 'error' => 'Không còn nhân viên này.'], 404);
+  }
+  if ($role === null) $role = $cu ? $cu['role'] : 'staff';
+  $active = $cu ? (int)(bool)inp('active', $cu['active']) : 1;
+
+  /* Chỉ chủ mới đụng được tài khoản chủ / quản lý và trao hai vai đó. Không
+     chặn thì quản lý tự nâng mình lên chủ, hoặc đổi số + mật khẩu của chủ
+     rồi đăng nhập thay. */
+  if (!$laChu && (in_array($role, ['owner', 'manager'], true) || ($cu && in_array($cu['role'], ['owner', 'manager'], true)))
+      && !($cu && (int)$cu['id'] === (int)$u['id'] && $role === $cu['role']))
+    out(['ok' => false, 'error' => 'Chỉ chủ mới sửa được tài khoản chủ / quản lý.'], 403);
+  if ($cu && (int)$cu['id'] === (int)$u['id'] && $role !== $cu['role'])
+    out(['ok' => false, 'error' => 'Không tự đổi vai trò của chính mình được — nhờ chủ khác đổi.'], 400);
+
+  /* Luôn còn ít nhất một chủ đang hoạt động. */
+  if ($cu && $cu['role'] === 'owner' && ($role !== 'owner' || !$active)) {
+    $st = db()->prepare("SELECT COUNT(*) FROM employees WHERE role = 'owner' AND active = 1 AND id <> ?");
+    $st->execute([$id]);
+    if ((int)$st->fetchColumn() === 0) out(['ok' => false, 'error' => 'Đây là chủ duy nhất — không hạ vai trò hay tắt được.'], 400);
+  }
 
   if ($name === '')  out(['ok' => false, 'error' => 'Chưa nhập tên.'], 400);
   if ($phone === '') out(['ok' => false, 'error' => 'Chưa nhập số điện thoại.'], 400);
@@ -1671,7 +1707,11 @@ case 'employee_save': {
   try {
     if ($id > 0) {
       db()->prepare('UPDATE employees SET name = ?, phone = ?, role = ?, active = ? WHERE id = ?')
-          ->execute([$name, $phone, $role, (int)(bool)inp('active', 1), $id]);
+          ->execute([$name, $phone, $role, $active, $id]);
+      /* Đổi vai trò hay tắt tài khoản thì phiên cũ phải đăng nhập lại,
+         không thì quyền cũ còn sống tới khi phiên hết hạn. */
+      if ($role !== $cu['role'] || !$active)
+        db()->prepare('DELETE FROM sessions WHERE employee_id = ?')->execute([$id]);
       if (inp('rate') !== null)
         db()->prepare('UPDATE employees SET rate = ? WHERE id = ?')
             ->execute([max(0.0, (float)inp('rate')), $id]);
