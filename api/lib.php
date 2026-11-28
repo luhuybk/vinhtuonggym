@@ -190,6 +190,7 @@ function shMigrate(PDO $pdo): void {
 
   shSeedGym3($pdo);
   shChiConGym($pdo);
+  shChuTheoCauHinh($pdo);
 }
 
 /* Đợt 3, một lần:
@@ -197,6 +198,31 @@ function shMigrate(PDO $pdo): void {
      còn là giờ mẫu cũ 8–14 / 14–22, chủ đã sửa tay thì để yên);
    - chia gói tập vào hai mục "Khách thường" / "Học sinh sinh viên";
    - dựng mục lớn cho hàng hoá từ các nhóm đang có. */
+/* Tài khoản chủ đi theo api/config.php. Trước đây số + mật khẩu chủ chỉ
+   được đọc ĐÚNG MỘT LẦN lúc dựng tài khoản, nên lỡ chạy lần đầu bằng file
+   mẫu (số 0900000000) thì về sau sửa config.php cũng không đăng nhập được.
+   Giờ: hễ nội dung SH_OWNER_PHONE / SH_OWNER_PIN trong config.php ĐỔI so
+   với lần trước, tài khoản chủ đầu tiên nhận số + mật khẩu mới và mọi
+   phiên đăng nhập cũ của chủ bị huỷ. Không đổi thì không đụng gì — chủ tự
+   đổi mật khẩu trong app vẫn giữ nguyên. Quên mật khẩu chủ cũng dùng được
+   cách này: tạo mã mới, dán vào config.php trên máy chủ. */
+function shChuTheoCauHinh(PDO $pdo): void {
+  $dau = sha1(SH_OWNER_PHONE . '|' . SH_OWNER_PIN);
+  $st = $pdo->query("SELECT value FROM settings WHERE key = 'owner_cfg'");
+  if ($st->fetchColumn() === $dau) return;
+  $chu = (int)$pdo->query("SELECT id FROM employees WHERE role = 'owner' ORDER BY id LIMIT 1")->fetchColumn();
+  if ($chu) {
+    $so = shPhone(SH_OWNER_PHONE);
+    $st = $pdo->prepare('SELECT id FROM employees WHERE phone = ? AND id <> ?');
+    $st->execute([$so, $chu]);
+    if ($st->fetch()) return;        /* số đó đang là của người khác — để nguyên, lần sau thử lại */
+    $pdo->prepare('UPDATE employees SET phone = ?, pin_hash = ?, active = 1 WHERE id = ?')
+        ->execute([$so, SH_OWNER_PIN, $chu]);
+    $pdo->prepare('DELETE FROM sessions WHERE employee_id = ?')->execute([$chu]);
+  }
+  $pdo->prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('owner_cfg', ?)")->execute([$dau]);
+}
+
 /* App giờ chỉ dùng cho gym (chủ chốt 28/11/2026): bỏ hai bộ phận mẫu cũ
    "Đóng hàng" và "Barber". Công, lịch, lương đã ghi ở hai bộ phận đó
    chuyển sang Gym để bảng cũ không mất dòng. Chạy một lần. */
