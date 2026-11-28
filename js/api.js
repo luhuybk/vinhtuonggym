@@ -1,0 +1,101 @@
+/* Nói chuyện với api/index.php.
+
+   Mọi lệnh đều là POST JSON kèm token trong header. Token cất ở
+   localStorage — mất mạng, đóng app, khởi động lại máy vẫn còn, nhân viên
+   không phải đăng nhập lại mỗi sáng.                                    */
+
+const API = {
+  url: 'api/index.php',
+  token: null,
+  user: null,
+  kioskToken: null,   /* máy đặt ở quầy: không có tài khoản, chỉ có khoá riêng */
+
+  load(){
+    try{
+      this.token = localStorage.getItem('shifthub.token');
+      this.user  = JSON.parse(localStorage.getItem('shifthub.user') || 'null');
+    }catch(e){}
+    return this.token;
+  },
+
+  save(token, user){
+    this.token = token; this.user = user;
+    try{
+      localStorage.setItem('shifthub.token', token);
+      localStorage.setItem('shifthub.user', JSON.stringify(user));
+    }catch(e){}
+  },
+
+  clear(){
+    this.token = null; this.user = null;
+    try{
+      localStorage.removeItem('shifthub.token');
+      localStorage.removeItem('shifthub.user');
+    }catch(e){}
+  },
+
+  isManager(){ return this.user && (this.user.role === 'manager' || this.user.role === 'owner'); },
+
+  /* Gọi một lệnh. Ném lỗi kèm câu tiếng Việt của máy chủ để chỗ gọi chỉ
+     việc hiện thẳng lên — máy chủ đã viết sẵn câu cho người đọc rồi. */
+  async call(action, data = {}){
+    let res;
+    try{
+      res = await fetch(this.url, {
+        method: 'POST',
+        headers: Object.assign(
+          {'Content-Type': 'application/json'},
+          this.token ? {'Authorization': 'Bearer ' + this.token} : {}
+        ),
+        /* Khoá máy quầy đi kèm mọi lệnh nó gọi được — chỉ mỗi qr_code. */
+        body: JSON.stringify(Object.assign(
+          {action},
+          this.kioskToken && !this.token ? {kiosk_token: this.kioskToken} : {},
+          data))
+      });
+    }catch(e){
+      throw new Error('Không có mạng. Kiểm tra wifi rồi thử lại.');
+    }
+
+    let j;
+    try{ j = await res.json(); }
+    catch(e){ throw new Error('Máy chủ trả về dữ liệu lạ (' + res.status + ').'); }
+
+    /* Hết phiên thì dọn token và đá về màn hình đăng nhập, chứ không để
+       người dùng bấm mãi một nút không phản ứng.
+
+       Chỉ đăng xuất khi máy chủ nói đúng là hết phiên. Trước đây cứ thấy
+       401 là đăng xuất, nên gõ nhầm mật khẩu cũ trong màn hình đổi mật
+       khẩu là bị đá ra ngoài ngay. */
+    if (res.status === 401 && this.token && j.code === 'session_expired'){
+      this.clear();
+      /* App khai báo bằng const nên KHÔNG nằm trên window — viết window.App
+         thì điều kiện luôn sai, hết phiên mà màn hình cứ đứng yên. */
+      if (typeof App !== 'undefined') App.render();
+    }
+    /* Kèm nguyên câu trả lời vào lỗi: vài chỗ cần biết thêm ngoài câu chữ —
+       "số này đã có hồ sơ" kèm người trùng, "két vừa đổi" kèm số mới. */
+    if (!j.ok){
+      const loi = new Error(j.error || 'Có lỗi xảy ra.');
+      loi.data = j;
+      throw loi;
+    }
+    return j;
+  }
+};
+
+/* Lấy toạ độ, chờ tối đa 6 giây. Không lấy được thì thôi, trả về {} —
+   vị trí chỉ để ghi nhận, không được phép cản người ta chấm công. */
+function getPosition(){
+  return new Promise(resolve => {
+    if (!navigator.geolocation) return resolve({});
+    let done = false;
+    const finish = v => { if(!done){ done = true; resolve(v); } };
+    setTimeout(() => finish({}), 6000);
+    navigator.geolocation.getCurrentPosition(
+      p => finish({lat: p.coords.latitude, lng: p.coords.longitude}),
+      () => finish({}),
+      {enableHighAccuracy: true, timeout: 6000, maximumAge: 30000}
+    );
+  });
+}

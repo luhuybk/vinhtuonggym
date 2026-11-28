@@ -1,0 +1,832 @@
+/* ============================================================
+   Chấm công — giao diện. Điện thoại trước, máy tính sau.
+
+   Nhân viên dùng app này lúc vừa bước vào quán, một tay xách đồ, đứng
+   ngoài nắng. Nên nút bấm to, chữ to, số to, không có gì phải căn ke.
+   ============================================================ */
+:root{
+  --bg:#0e1014; --bg2:#161a21; --bg3:#1d222b; --bg4:#252b36; --line:#282e3a;
+  --tx:#e8ebf1; --tx2:#9aa3b4; --tx3:#69717f;
+  --acc:#5b8cff; --acc2:#8b5cff;
+  --ok:#3ddc97; --ok2:#26b37a; --warn:#ffb84d; --bad:#ff6b6b;
+  --r:14px; --shadow:0 10px 34px rgba(0,0,0,.42);
+}
+[data-theme="light"]{
+  --bg:#f4f6fa; --bg2:#ffffff; --bg3:#eef1f6; --bg4:#e3e8f0; --line:#e0e4ec;
+  --tx:#141821; --tx2:#576072; --tx3:#8992a4;
+  --shadow:0 10px 30px rgba(20,25,40,.10);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;min-height:100%}
+body{
+  background:var(--bg); color:var(--tx);
+  font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  overscroll-behavior-y:none;
+  padding-bottom:calc(64px + env(safe-area-inset-bottom));
+}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer}
+h2{font-size:19px;margin:0 0 2px;letter-spacing:-.4px}
+
+.wrap{max-width:640px;margin:0 auto;padding:16px 16px 24px;
+      padding-top:calc(16px + env(safe-area-inset-top))}
+.muted{color:var(--tx2)}
+.dim{color:var(--tx3);font-size:13px}
+.row{display:flex;align-items:center;gap:10px}
+.grow{flex:1;min-width:0}
+
+/* ---------------- thẻ ---------------- */
+.card{background:var(--bg2);border:1px solid var(--line);border-radius:var(--r);
+      padding:16px;margin-bottom:12px}
+.card h3{margin:0 0 10px;font-size:15px;font-weight:600}
+
+/* ---------------- nút ---------------- */
+.btn{display:block;width:100%;padding:14px;border-radius:var(--r);
+     background:var(--bg3);border:1px solid var(--line);
+     font-weight:600;text-align:center;transition:transform .08s}
+.btn:active{transform:scale(.985)}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.btn.ghost{background:transparent}
+.btn:disabled{opacity:.45}
+
+/* Nút chấm công — thứ duy nhất trên màn hình chính, nên nó to thật to.
+   Xanh lá = đang rảnh, bấm để vào ca. Đỏ = đang trong ca, bấm để ra. */
+.punch{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:6px;width:100%;aspect-ratio:1/1;max-height:min(46vh,300px);
+  border-radius:999px;border:0;color:#04140c;
+  background:linear-gradient(160deg,var(--ok),var(--ok2));
+  box-shadow:0 14px 40px rgba(61,220,151,.28);
+  font-size:26px;font-weight:800;letter-spacing:-.5px;
+  transition:transform .1s
+}
+.punch:active{transform:scale(.97)}
+.punch small{font-size:14px;font-weight:600;opacity:.72;letter-spacing:0}
+.punch.out{background:linear-gradient(160deg,#ff8080,var(--bad));color:#2a0808;
+           box-shadow:0 14px 40px rgba(255,107,107,.26)}
+.punch:disabled{filter:grayscale(.5);opacity:.6;box-shadow:none}
+
+/* ---------------- ô nhập mã 6 số ---------------- */
+.codebox{width:100%;padding:18px;border-radius:var(--r);
+  background:var(--bg3);border:2px solid var(--line);
+  text-align:center;font-size:34px;font-weight:700;letter-spacing:12px;
+  text-indent:12px;                       /* bù khoảng cách thừa sau số cuối */
+  font-variant-numeric:tabular-nums}
+.codebox:focus{outline:none;border-color:var(--acc)}
+.codebox::placeholder{color:var(--tx3);letter-spacing:8px}
+
+/* ---------------- màn hình mã ở quầy ---------------- */
+/* Máy này treo ở quầy cho cả quán nhìn, nên số phải đọc được từ xa. */
+.kiosk{display:flex;flex-direction:column;align-items:center;justify-content:center;
+       min-height:100vh;min-height:100dvh;gap:18px;padding:20px;text-align:center}
+.kiosk .code{
+  font-size:min(24vw,140px);font-weight:800;letter-spacing:min(2.5vw,14px);
+  font-variant-numeric:tabular-nums;line-height:1;
+  background:linear-gradient(160deg,var(--acc),var(--acc2));
+  -webkit-background-clip:text;background-clip:text;color:transparent}
+.kiosk .bar{width:min(80vw,420px);height:8px;border-radius:9px;background:var(--bg3);overflow:hidden}
+.kiosk .bar i{display:block;height:100%;background:var(--acc);
+              transition:width .95s linear}
+
+/* ---------------- danh sách ---------------- */
+.list{border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--bg2)}
+.item{display:flex;align-items:center;gap:12px;padding:13px 14px;
+      border-bottom:1px solid var(--line)}
+.item:last-child{border-bottom:0}
+.item b{font-weight:600}
+.badge{padding:3px 9px;border-radius:99px;font-size:12px;font-weight:600;
+       background:var(--bg4);color:var(--tx2);white-space:nowrap}
+.badge.on{background:rgba(61,220,151,.16);color:var(--ok)}
+.badge.warn{background:rgba(255,184,77,.16);color:var(--warn)}
+.badge.bad{background:rgba(255,107,107,.16);color:var(--bad)}
+
+/* ---------------- số liệu ---------------- */
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+.stat{background:var(--bg2);border:1px solid var(--line);border-radius:var(--r);padding:14px}
+.stat .n{font-size:26px;font-weight:700;letter-spacing:-.6px;font-variant-numeric:tabular-nums}
+.stat .l{font-size:12px;color:var(--tx2);margin-top:2px}
+
+/* ---------------- biểu mẫu ---------------- */
+.field{margin-bottom:12px}
+.field label{display:block;font-size:13px;color:var(--tx2);margin-bottom:6px}
+.field input,.field select{width:100%;padding:12px;border-radius:10px;
+  background:var(--bg3);border:1px solid var(--line)}
+.field input:focus,.field select:focus{outline:none;border-color:var(--acc)}
+
+/* ---------------- thanh tab dưới ---------------- */
+.tabs{position:fixed;left:0;right:0;bottom:0;z-index:60;display:flex;
+      background:var(--bg2);border-top:1px solid var(--line);
+      padding-bottom:env(safe-area-inset-bottom)}
+.tabs button{flex:1;padding:9px 4px;display:flex;flex-direction:column;
+             align-items:center;gap:3px;font-size:11px;color:var(--tx3)}
+.tabs button span{font-size:19px;line-height:1}
+.tabs button.on{color:var(--acc)}
+
+/* ---------------- thông báo ---------------- */
+.toast{position:fixed;left:50%;transform:translateX(-50%);
+       bottom:calc(80px + env(safe-area-inset-bottom));z-index:90;
+       max-width:calc(100vw - 32px);padding:12px 18px;border-radius:99px;
+       background:var(--bg4);border:1px solid var(--line);box-shadow:var(--shadow);
+       font-size:14px;font-weight:500;text-align:center}
+.toast.ok{background:var(--ok2);border-color:var(--ok2);color:#04140c}
+.toast.bad{background:var(--bad);border-color:var(--bad);color:#fff}
+
+/* ---------------- màn hình đăng nhập ---------------- */
+.login{max-width:380px;margin:0 auto;padding:min(14vh,90px) 20px 20px}
+.login .logo{font-size:44px;text-align:center;margin-bottom:8px}
+.login h1{font-size:23px;text-align:center;margin:0 0 24px;letter-spacing:-.5px}
+
+@media (min-width:720px){
+  .stats{grid-template-columns:repeat(4,1fr)}
+}
+
+/* ---------------- chọn một trong nhiều ---------------- */
+/* Ô chọn to bằng cả dòng: bấm đâu cũng trúng, kể cả khi tay ướt hay đang vội. */
+.pick{display:flex;gap:12px;align-items:flex-start;padding:12px;
+      border:1px solid var(--line);border-radius:12px;margin-bottom:8px;cursor:pointer}
+.pick:last-child{margin-bottom:0}
+.pick.on{border-color:var(--acc);background:rgba(91,140,255,.08)}
+.pick input{margin:3px 0 0;accent-color:var(--acc);width:18px;height:18px;flex:none}
+.pick b{font-weight:600}
+
+/* Hộp đường dẫn máy quầy — dài và cần chọn được để chép đi. */
+.copybox{width:100%;padding:12px;border-radius:10px;background:var(--bg3);
+         border:1px solid var(--line);font-size:12px;word-break:break-all;
+         font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+         user-select:all;-webkit-user-select:all;margin-top:10px}
+
+/* ---------------- ô ca ---------------- */
+.slots{display:flex;flex-wrap:wrap;gap:6px}
+.slot{padding:7px 12px;border-radius:99px;font-size:13px;font-weight:600;
+      background:var(--bg3);border:1px solid var(--line);color:var(--tx2)}
+.slot.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.slot.add{background:transparent;border-style:dashed;color:var(--tx2)}
+.slot.done{background:rgba(61,220,151,.14);border-color:transparent;color:var(--ok);
+           display:inline-flex;align-items:center}
+.slot:disabled{opacity:.5}
+
+/* Tên người đã xếp — bấm vào là bỏ ra, dấu × mờ để không mời gọi bấm nhầm. */
+.who{padding:7px 12px;border-radius:99px;font-size:13px;font-weight:600;
+     background:rgba(91,140,255,.16);color:var(--acc);border:1px solid transparent}
+.who em{font-style:normal;opacity:.55;margin-left:3px}
+
+/* ---------------- dải ngày ---------------- */
+.chips{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px;padding-bottom:4px;
+       scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;padding:8px 12px;border-radius:12px;font-size:13px;font-weight:600;
+      background:var(--bg2);border:1px solid var(--line);color:var(--tx2);
+      display:flex;align-items:center;gap:5px}
+.chip.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.chip.thieu i{font-style:normal;font-size:11px;padding:1px 5px;border-radius:99px;
+              background:var(--warn);color:#2a1c00}
+.chip.on.thieu i{background:rgba(255,255,255,.9)}
+.toast.warn{background:var(--warn);border-color:var(--warn);color:#2a1c00}
+
+/* ---------------- bảng ---------------- */
+/* Bảng rộng hơn màn hình điện thoại là chuyện bình thường — cho nó cuộn
+   ngang trong khung riêng, đừng để cả trang trượt theo. */
+.tblwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tblwrap table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px}
+.tblwrap th,.tblwrap td{padding:8px 10px;border-bottom:1px solid var(--line);
+                        text-align:left;white-space:nowrap}
+.tblwrap thead th{background:var(--bg3);font-weight:600;font-size:12px;color:var(--tx2)}
+.tblwrap .num{text-align:right;font-variant-numeric:tabular-nums}
+
+/* ---------------- thời khoá biểu ---------------- */
+.tkb{min-width:560px}
+.tkb thead th i{display:block;font-weight:400;font-size:11px;color:var(--tx3)}
+.tkb thead th.homnay{color:var(--acc)}
+/* Cột ca dính bên trái: cuộn sang thứ Bảy vẫn biết đang đọc ca sáng hay chiều. */
+.tkb tbody th,.tkb thead th:first-child{position:sticky;left:0;z-index:2;
+  background:var(--bg2);font-weight:600;width:64px;min-width:64px}
+.tkb thead th:first-child{background:var(--bg3)}
+.tkb td{padding:0;vertical-align:top}
+.tkb td.thieu{background:rgba(255,184,77,.10)}
+.tkb td.ket{background:rgba(255,107,107,.12)}
+.tkb td.xem{box-shadow:inset 0 0 0 2px var(--acc)}
+.tkb .o{display:block;width:100%;min-width:76px;min-height:44px;padding:7px 8px;
+        text-align:left;font-size:12px;line-height:1.35}
+.tkb .o span{display:block;font-weight:600}
+.tkb .o i{color:var(--tx3);font-style:normal}
+.tkb td.ket .o i{color:var(--bad)}
+
+/* ---------------- bảng công một người ---------------- */
+.cong{min-width:430px}
+.cong th,.cong td{padding:8px 8px}
+.cong .ten{font-size:14px;color:var(--tx);background:rgba(91,140,255,.14)}
+.cong .hs{background:rgba(255,184,77,.14);color:var(--tx);text-align:right}
+/* Cột ngày dính bên trái khi cuộn ngang. Ô tiêu đề của cột đó phải dính
+   theo, không thì phần đầu bảng trượt đi còn phần thân đứng yên — cột Giờ
+   vào chui xuống dưới cột Ngày và biến mất. */
+.cong tbody th,.cong thead th:first-child{position:sticky;left:0;z-index:2;
+  width:66px;min-width:66px;background:var(--bg2)}
+.cong thead th:first-child{background:var(--bg3)}
+.cong .goc{background:var(--bg3) !important}
+.cong tbody th{font-weight:600;color:var(--tx2)}
+.cong tr.nghi th{color:var(--tx3);font-weight:400}
+.cong tr.nghi td{background:rgba(255,255,255,.012)}
+.cong tfoot th{background:var(--bg3);text-align:right}
+.cong tfoot .tong{background:var(--bg3);font-size:15px;font-weight:700;color:var(--acc)}
+.cong .ghichu{white-space:normal;min-width:112px}
+.notebtn{font-size:12px;color:var(--tx2);text-align:left;padding:2px 0;width:100%}
+.notebtn:empty::after{content:'+';color:var(--tx3)}
+.ratebtn{margin-left:6px;padding:2px 10px;border-radius:99px;font-size:12px;
+         font-weight:700;background:var(--warn);color:#2a1c00}
+.hscard{display:flex;align-items:center;gap:12px;padding:13px 14px}
+.hscard .ratebtn{margin:2px 0 0;font-size:15px;padding:3px 14px}
+.cong tfoot .tien{color:var(--ok)}
+
+/* ---------------- khối xác nhận đăng ký ca ---------------- */
+.xacnhan{margin-top:14px;padding:14px;border-radius:var(--r);
+         background:var(--bg2);border:1px solid var(--line)}
+.xacnhan.doi{border-color:var(--warn)}
+
+/* ---------------- bảng lương ---------------- */
+/* Bốn cột phải vừa màn hình 375px, vì cột Thành tiền mà phải cuộn mới thấy
+   thì bảng lương coi như hỏng. Chữ nhỏ hơn một nấc và đệm hẹp lại. */
+.luong{min-width:0;font-size:12.5px}
+.luong th,.luong td{padding:8px 6px}
+.luong tbody th{position:sticky;left:0;background:var(--bg2);z-index:2;
+                width:104px;min-width:104px;font-weight:600}
+.luong .khoan{display:flex;align-items:center;gap:4px}
+.luong .khoan .cell{white-space:normal;line-height:1.3}
+.luong .tien{font-weight:600}
+.luong tfoot th{background:var(--bg3);text-align:right}
+.luong tfoot .tong{background:var(--bg3);font-size:16px;font-weight:700;color:var(--ok)}
+/* Ô bấm được: gạch chân mờ để biết là sửa được, không rực lên như nút. */
+.cell{width:100%;text-align:left;padding:2px 0;
+      border-bottom:1px dashed var(--tx3);color:var(--tx)}
+.cell.num{text-align:right}
+.luong .tugio{color:var(--tx2);font-style:italic}
+.xoa{color:var(--tx3);font-size:17px;padding:0 4px;line-height:1}
+.slot em{font-style:normal;opacity:.7;font-weight:400;font-size:11px}
+.slot.trong{opacity:.62}
+
+/* ---------------- ô sửa trực tiếp trong bảng ---------------- */
+/* Trông như chữ thường cho tới khi bấm vào — bảng đầy ô viền thì rối mắt,
+   nhưng gạch chân mờ vẫn cho biết là sửa được. */
+.o{width:100%;padding:6px 4px;background:transparent;border:0;
+   border-bottom:1px dashed var(--line);border-radius:0;color:var(--tx);
+   font-size:13px}
+.o:hover{border-bottom-color:var(--tx3)}
+.o:focus{outline:none;border-bottom:1px solid var(--acc);background:var(--bg3)}
+.o.num{text-align:right;font-variant-numeric:tabular-nums}
+.o::placeholder{color:var(--tx3)}
+.oten{font-weight:600}
+.khoancol{min-width:132px}
+.thangchon{padding:8px;border-radius:10px;background:var(--bg3);
+           border:1px solid var(--line)}
+
+/* ============================================================
+   MÁY TÍNH — từ 900px trở lên
+   Điện thoại dùng thanh tab dưới đáy vì ngón cái với tới đó dễ nhất.
+   Trên máy tính thì đáy màn hình là chỗ xa chuột nhất, nên chuyển thanh
+   điều hướng sang cạnh trái và trải nội dung ra cho hết bề ngang.
+   ============================================================ */
+@media (min-width:900px){
+  body{padding-bottom:0;padding-left:212px}
+
+  .tabs{top:0;bottom:0;right:auto;width:212px;
+        flex-direction:column;justify-content:flex-start;gap:2px;
+        border-top:0;border-right:1px solid var(--line);padding:14px 10px}
+  .tabs::before{content:'🏋  Vĩnh Tường Gym';display:block;padding:6px 12px 16px;
+                font-weight:700;font-size:15px;color:var(--tx);letter-spacing:-.3px}
+  .tabs button{flex:none;flex-direction:row;justify-content:flex-start;gap:11px;
+               padding:11px 12px;border-radius:10px;font-size:14px}
+  .tabs button span{font-size:17px;width:22px;text-align:center}
+  .tabs button:hover{background:var(--bg3)}
+  .tabs button.on{background:rgba(91,140,255,.14)}
+
+  .wrap{max-width:860px;padding:26px 30px 40px}
+  .wrap.wide{max-width:1180px}
+  .toast{left:auto;right:26px;bottom:26px;transform:none}
+
+  /* Nút chấm công không cần to bằng cả màn hình khi bấm bằng chuột. */
+  .punch{max-height:260px;max-width:260px;margin:0 auto}
+
+  .stats{grid-template-columns:repeat(4,1fr)}
+  .login{padding-top:12vh}
+
+  /* Bảng rộng rãi thì không phải cuộn ngang nữa. */
+  .cong,.luong{min-width:0;width:100%}
+  .luong{font-size:13.5px}
+  .luong th,.luong td{padding:9px 10px}
+  .tkb{min-width:0}
+  .tkb .o{min-height:52px}
+
+  /* Danh sách trên màn hình rộng: hai cột cho đỡ trống trải. */
+  .kiosk .code{font-size:min(15vw,180px)}
+}
+
+/* Màn hình rất rộng: bảng công và lịch xếp ca đứng cạnh nhau được */
+@media (min-width:1280px){
+  .wrap.wide{max-width:1320px}
+}
+
+@media (min-width:900px){
+  /* Nút rộng bằng cả màn hình là để ngón cái bấm trúng trên điện thoại.
+     Với chuột thì nút vừa chữ trông gọn hơn và đỡ như đang bị hét vào mặt. */
+  .row .btn,
+  .btn.ghost,
+  .wrap.wide > .btn{width:auto;padding:11px 20px}
+
+  /* Biểu mẫu đọc dễ nhất khi mỗi dòng chữ không quá dài. */
+  #empForm,#pwForm{max-width:470px}
+  #empForm .card{max-width:470px}
+}
+
+/* ============================================================
+   Bảng công cả quán: mỗi bộ phận một thẻ
+   ============================================================ */
+.grps{display:flex;flex-direction:column;gap:12px}
+.grp{padding:0;overflow:hidden}
+.grphead{padding:13px 14px;border-bottom:1px solid var(--line);background:var(--bg3)}
+.grp .dot{width:10px;height:10px;border-radius:99px;flex:none}
+.grp .list{border:0;border-radius:0;background:transparent}
+.grp .item{background:transparent}
+.grp .item:hover{background:var(--bg3)}
+
+/* Cột "Sửa" trong bảng công một người — chỉ quản lý thấy. */
+.cong .sua{width:44px;text-align:center;padding-left:4px;padding-right:4px}
+.suabtn{width:30px;height:30px;border-radius:8px;font-size:14px;
+        background:var(--bg3);border:1px solid var(--line);color:var(--tx2)}
+.suabtn:hover{border-color:var(--acc);color:var(--acc)}
+
+/* Màn hình sửa công: giờ vào và giờ ra đứng cạnh nhau, vì bao giờ cũng
+   sửa cả cặp chứ không sửa lẻ một cái. */
+.hai{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.card.ca{margin-bottom:12px}
+.card.ca .row .btn{width:auto;padding:11px 18px}
+
+@media (min-width:900px){
+  /* Nhiều bộ phận thì xếp hai thẻ một hàng cho đỡ phải cuộn. */
+  .grps{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));
+        align-items:start}
+  .card.ca{max-width:470px}
+}
+
+/* Hệ số sửa tại chỗ, không qua hộp thoại. */
+.rateinp{width:88px;padding:5px 10px;border-radius:99px;text-align:right;
+         font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;
+         background:var(--bg3);border:1px solid var(--line);color:var(--tx)}
+.rateinp:focus{outline:none;border-color:var(--acc)}
+
+/* Ca rảnh khi một người làm được nhiều bộ phận: mỗi buổi một hàng, tên buổi
+   đứng trước rồi tới các bên nhận được. */
+.cahang{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+.cahang:last-child{margin-bottom:0}
+.caten{font-size:12px;color:var(--tx2);width:44px;flex:none}
+
+/* Xếp ca — sửa từng ngày: mỗi bộ phận một thẻ, trong thẻ là các ca của bên
+   đó theo thứ tự sáng → chiều. */
+.bpngay{margin-bottom:12px}
+.ocas{padding:0 13px}
+.oca{padding:12px 0;border-bottom:1px solid var(--line)}
+.oca:last-child{border-bottom:0}
+
+/* Giờ theo bộ phận: ô hệ số và tiền đứng cuối mỗi dòng. */
+.hsô{position:relative;flex:none}
+.hsô .chung{position:absolute;right:8px;top:-9px;font-style:normal;font-size:10px;
+            padding:1px 5px;border-radius:99px;background:var(--bg3);
+            border:1px solid var(--line);color:var(--tx3)}
+.tienbp{width:74px;text-align:right;flex:none;font-variant-numeric:tabular-nums}
+.item .dot{display:inline-block;width:8px;height:8px;border-radius:99px;
+           margin-right:5px;vertical-align:middle}
+
+/* Bảng lương: nhãn bộ phận nhỏ dưới tên khoản, và ô chọn bên khi thêm dòng. */
+.bptag{display:inline-block;margin-top:2px;padding:1px 7px;border-radius:99px;
+       font-size:11px;background:var(--bg3);border:1px solid var(--line);color:var(--tx3)}
+.bpchon{padding:12px 10px;border-radius:var(--r);background:var(--bg3);
+        border:1px solid var(--line);color:var(--tx);font-size:14px;max-width:190px}
+
+/* Nút đang chờ xác nhận lần bấm thứ hai. */
+.hoi{border-color:var(--bad)!important;color:var(--bad)!important}
+
+/* Số buổi đã đăng ký, hiện trên nút chuyển bộ phận ở màn Ca rảnh. Xanh chứ
+   không cam — đây là việc đã làm xong, không phải chỗ còn thiếu. */
+.chip.dem i{font-style:normal;font-size:11px;padding:1px 6px;border-radius:99px;
+            background:rgba(61,220,151,.18);color:var(--ok)}
+.chip.on.dem i{background:rgba(255,255,255,.92);color:var(--acc)}
+
+/* Nhãn cảnh báo trong bảng lương đã tách theo bộ phận. */
+.bptag.canh{background:rgba(255,184,77,.14);border-color:transparent;color:var(--warn)}
+/* Nhãn nằm hẳn xuống dòng dưới tên khoản. Để inline thì nó đẩy ô "Giá trị"
+   và ô hệ số sang phải, chữ chồng lên nhau. */
+.bptag{display:block;width:fit-content;max-width:100%;white-space:normal}
+
+/* ============================================================
+   VĨNH TƯỜNG GYM — hội viên, quầy, chốt ca
+   ============================================================ */
+.btn.nho{width:auto;display:inline-block;padding:9px 14px;font-size:14px;flex:none}
+.lui{color:var(--acc);font-weight:600;font-size:14px;padding:4px 0 10px}
+h3.muc{font-size:14px;font-weight:600;margin:18px 0 8px;color:var(--tx2)}
+.card.trong{text-align:center;padding:22px 16px}
+.card.canh{border-color:var(--warn);background:rgba(255,184,77,.08)}
+.lienket{color:var(--acc);text-decoration:none;font-weight:600}
+
+/* Ô tìm hội viên: to, vì đây là thứ bấm vào nhiều nhất cả ngày. */
+.timkiem{width:100%;padding:14px 16px;border-radius:var(--r);font-size:17px;
+         background:var(--bg2);border:1.5px solid var(--line);margin-bottom:10px}
+.timkiem:focus{outline:none;border-color:var(--acc)}
+.chips.an{display:none}
+.chips.dem .chip i{font-style:normal;font-size:11px;opacity:.75}
+
+/* Hạn ở cuối mỗi dòng: màu nói trước khi chữ kịp đọc. */
+.item.mem{width:100%;text-align:left}
+.item.mem:hover{background:var(--bg3)}
+.hh{text-align:right;flex:none;max-width:42%}
+.hh b{display:block;font-size:15px;font-variant-numeric:tabular-nums}
+.hh i{display:block;font-style:normal;font-size:12px}
+.hh.con b,.hh.con i{color:var(--ok)}
+.hh.sap b,.hh.sap i{color:var(--warn)}
+.hh.het b,.hh.het i{color:var(--bad)}
+.hh.chua i{color:var(--tx3)}
+
+/* Thẻ hạn đầu hồ sơ — lễ tân xoay màn hình cho khách xem cũng được. */
+.card.han{border-width:1.5px;text-align:center;padding:18px 16px}
+.card.han.con{border-color:var(--ok);background:rgba(61,220,151,.08)}
+.card.han.sap{border-color:var(--warn);background:rgba(255,184,77,.09)}
+.card.han.het{border-color:var(--bad);background:rgba(255,107,107,.09)}
+.hanchu{font-size:22px;font-weight:800;letter-spacing:-.4px}
+.card.han.con .hanchu{color:var(--ok)}
+.card.han.sap .hanchu{color:var(--warn)}
+.card.han.het .hanchu{color:var(--bad)}
+.card.han.chua .hanchu{color:var(--tx2)}
+.hanngay{font-size:15px;font-weight:600;margin-top:2px}
+
+/* Nút chọn một trong vài (Dễ / Bình thường / Khó, Tiền mặt / CK, ca). */
+.seg{display:flex;gap:6px}
+.seg button{flex:1;padding:11px 8px;border-radius:10px;font-weight:600;font-size:14px;
+            background:var(--bg3);border:1px solid var(--line);color:var(--tx2)}
+.seg button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.seg button.on.ok{background:var(--ok2);border-color:var(--ok2);color:#04140c}
+.seg button.on.bad{background:var(--bad);border-color:var(--bad);color:#fff}
+
+.item.cot{flex-direction:column;align-items:stretch}
+.hep{max-width:520px}
+
+/* Bảng chọn gói: hai cột trên điện thoại, đủ to để bấm không trượt. */
+.goi{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.goi button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:12px;
+            border-radius:12px;background:var(--bg2);border:1.5px solid var(--line);text-align:left}
+.goi button b{font-size:14px}
+.goi button span{font-size:17px;font-weight:700;color:var(--acc)}
+.goi button i{font-style:normal;font-size:12px;color:var(--tx3)}
+.goi button em{font-style:normal;font-size:13px;color:var(--warn);font-weight:600}
+.goi button.on{border-color:var(--acc);background:rgba(91,140,255,.12)}
+.hetngay{padding:12px;border-radius:10px;background:var(--bg3);border:1px solid var(--line);
+         font-weight:700;color:var(--acc)}
+.field textarea,textarea.dan{width:100%;min-height:150px;padding:12px;border-radius:10px;
+  background:var(--bg3);border:1px solid var(--line);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+
+/* ---------------- quầy ---------------- */
+.card.ket{padding:14px 16px}
+.ketso{font-size:28px;font-weight:800;letter-spacing:-.6px;font-variant-numeric:tabular-nums;margin:2px 0}
+.sp{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin-bottom:12px}
+.sp button{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:2px;
+           padding:12px;min-height:84px;border-radius:12px;text-align:left;
+           background:var(--bg2);border:1px solid var(--line)}
+.sp button:active{transform:scale(.97)}
+.sp b{font-size:14px;line-height:1.25}
+.sp span{font-size:16px;font-weight:700;color:var(--acc);margin-top:auto}
+.sp em{font-style:normal;font-size:12px;color:var(--warn)}
+.sp i{font-style:normal;font-size:11px;color:var(--tx3)}
+.sp i.it{color:var(--warn)}
+.sp i.het{color:var(--bad)}
+.sp .sl{position:absolute;top:-6px;right:-6px;min-width:24px;height:24px;padding:0 6px;
+        border-radius:99px;background:var(--acc);color:#fff;font-size:13px;font-weight:700;
+        text-decoration:none;display:flex;align-items:center;justify-content:center}
+.sp .sl[hidden]{display:none}
+.card.gio{border-color:var(--acc)}
+.gdong{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}
+.nutsl{width:34px;height:34px;border-radius:9px;background:var(--bg3);border:1px solid var(--line);
+       font-size:18px;font-weight:700;flex:none}
+.soluong{min-width:22px;text-align:center}
+.tienkh{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.tienkh.am{color:var(--bad)}
+.card.gio .tienkh{min-width:84px}
+.card.chi summary,.card.dem summary{cursor:pointer;font-weight:600;color:var(--tx2)}
+.loai{width:22px;text-align:center;flex:none}
+
+/* ---------------- chốt ca ---------------- */
+.kebang{padding:6px 16px}
+.kdong{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
+.kdong:last-child{border-bottom:0}
+.kdong b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.kdong.tong b{font-size:18px;color:var(--acc)}
+.kdong.tong span{font-weight:700}
+.kdong.ck{color:var(--tx3);font-size:13px}
+.kdong.am b{color:var(--bad)}
+.menh{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.menh label{display:flex;align-items:center;gap:6px;font-size:13px}
+.menh span{width:44px;color:var(--tx2);flex:none}
+.menh input{width:100%;min-width:0;padding:8px;border-radius:8px;background:var(--bg3);
+            border:1px solid var(--line);text-align:right}
+.sotien{font-size:20px!important;font-weight:700}
+.lech .badge{font-size:14px;padding:6px 12px}
+.card.xong{text-align:center}
+.card.xong h2{margin:4px 0 6px}
+
+/* ---------------- gói tập, bộ phận ---------------- */
+.goirow{gap:8px;flex-wrap:wrap}
+.goirow.tat{opacity:.5}
+.goirow .oten{min-width:140px}
+.nho2{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--tx3)}
+.nho2 input{width:58px}
+.nho2 input[data-k="price"]{width:92px}
+.o.thieu{border-bottom-color:var(--warn)}
+.o.thieu::placeholder{color:var(--warn)}
+input.mau{width:34px;height:30px;padding:0;border:0;background:none;flex:none}
+
+@media (min-width:900px){
+  .goi{grid-template-columns:repeat(3,1fr)}
+  .menh{grid-template-columns:repeat(5,1fr)}
+}
+
+/* ============================================================
+   Gym đợt 2 — khách lưu ý, dịch vụ, giao ca, quầy hai cột
+   ============================================================ */
+.seg button i{font-style:normal;font-size:11px;padding:1px 6px;border-radius:99px;
+              background:rgba(255,184,77,.2);color:var(--warn);margin-left:3px}
+.seg button.on.warn{background:var(--warn);border-color:var(--warn);color:#2a1c00}
+.seg button.on.warn i{background:rgba(0,0,0,.15);color:#2a1c00}
+.ghichukh{font-size:13px;margin-top:4px;padding:5px 9px;border-radius:8px;
+          background:rgba(255,184,77,.10);color:var(--tx);white-space:normal}
+
+/* Bảo lưu: xanh dương — không phải hết hạn (đỏ), cũng không phải đang tập (xanh lá). */
+.hh.bl i,.hh.bl b{color:var(--acc)}
+.card.han.bl{border-color:var(--acc);background:rgba(91,140,255,.09)}
+.card.han.bl .hanchu{color:var(--acc)}
+.item.dv b{color:var(--tx2)}
+
+/* Công tắc cả dòng: bấm chỗ nào trên dòng cũng đổi. */
+.bat{display:flex;align-items:center;gap:12px;width:100%;text-align:left;margin-top:10px;
+     padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg3)}
+.bat .dim{display:block;font-size:12px}
+.bat .hop{width:22px;height:22px;border-radius:6px;border:2px solid var(--tx3);flex:none;
+          display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px}
+.bat.on{border-color:var(--warn);background:rgba(255,184,77,.10)}
+.bat.on .hop{background:var(--warn);border-color:var(--warn);color:#2a1c00}
+
+.ketqua{padding:10px 12px;border-radius:10px;background:var(--bg3);font-size:14px;line-height:1.6}
+.ketqua:empty{display:none}
+.ketqua .moi{color:var(--acc);font-size:16px}
+
+/* ---------------- giao ca ---------------- */
+.buoc{display:flex;gap:6px;margin:0 0 14px}
+.buoc span{flex:1;display:flex;align-items:center;gap:6px;padding:8px 10px;border-radius:10px;
+           font-size:12.5px;font-weight:600;color:var(--tx3);background:var(--bg2);border:1px solid var(--line)}
+.buoc i{font-style:normal;width:20px;height:20px;border-radius:99px;flex:none;display:flex;
+        align-items:center;justify-content:center;background:var(--bg4);font-size:11px}
+.buoc span.on{color:var(--tx);border-color:var(--acc)}
+.buoc span.on i{background:var(--acc);color:#fff}
+.buoc span.xong{color:var(--ok)}
+.buoc span.xong i{background:var(--ok2);color:#04140c}
+.demdong{gap:8px;padding:9px 12px}
+.demdong .may{width:34px;text-align:right;color:var(--tx3);font-variant-numeric:tabular-nums;flex:none}
+.demdong .demo{width:58px;flex:none;font-size:16px;font-weight:700}
+.demdong .dl{width:30px;text-align:center;font-weight:700;flex:none;font-size:13px}
+.demdong.khop{background:rgba(61,220,151,.06)}
+.demdong.khop .dl{color:var(--ok)}
+.demdong.lech{background:rgba(255,184,77,.10)}
+.demdong.lech .dl{color:var(--warn)}
+.demdong .nutsl{width:30px;height:30px;font-size:15px}
+i.con{font-style:normal;font-size:12px;padding:1px 7px;border-radius:99px;background:rgba(255,255,255,.22);margin-left:4px}
+.kdong.canh span,.kdong.canh b{color:var(--warn)}
+.dauhieu{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none}
+
+/* Thẻ trạng thái ca ở đầu quầy. */
+.catt{display:flex;align-items:center;gap:10px;padding:12px 14px;width:100%;text-align:left}
+.catt .dim{display:block;font-size:12px;margin-top:2px}
+.catt.chua{border-color:var(--warn);background:rgba(255,184,77,.08)}
+.item.nhanca b{color:var(--tx2);font-weight:500}
+
+/* ---------------- quầy: một cột trên điện thoại, hai cột trên máy tính ----------------
+   Trên điện thoại hai khung cột "tan" ra (display:contents) để xếp lại theo
+   thứ tự cần nhìn bằng order: ca → két → hàng → giỏ → chi → danh sách. */
+.posgrid{display:flex;flex-direction:column}
+.posgrid .cot{display:contents}
+.cot2 > .catt{order:1}
+.cot2 > .ket{order:2}
+.cot1{order:3}
+.cot1 > *{order:3}
+.cot2 > #cart{order:4}
+.cot2 > .chi{order:5}
+.cot3 > *{order:6}
+
+/* Thanh giỏ nổi ngay trên thanh tab, chỉ trên điện thoại. */
+.gionoi{position:fixed;left:12px;right:12px;bottom:calc(72px + env(safe-area-inset-bottom));z-index:55;
+        display:flex;align-items:center;gap:12px;padding:13px 16px;border-radius:14px;
+        background:var(--acc);color:#fff;font-weight:600;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.gionoi b{flex:1;text-align:center;font-size:17px}
+
+@media (min-width:900px){
+  .posgrid{display:grid;grid-template-columns:minmax(0,1fr) 360px;grid-template-rows:auto 1fr;gap:0 20px;align-items:start}
+  .posgrid .cot{display:block}
+  .cot1{grid-column:1;grid-row:1}
+  .cot3{grid-column:1;grid-row:2}
+  .cot2{grid-column:2;grid-row:1 / span 2;position:sticky;top:20px}
+  .gionoi{display:none}
+  .sp{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+  .buoc span{font-size:13.5px}
+}
+#gioNoi.an .gionoi{opacity:0;pointer-events:none;transform:translateY(12px)}
+.gionoi{transition:opacity .15s,transform .15s}
+/* Gói tập: lưới hai dòng — tên + "dùng" ở trên, số ngày + giá ở dưới.
+   "31+30+31+7" phải đọc trọn, không bị cắt. */
+.item.goirow{display:grid;grid-template-columns:auto 1fr auto;grid-template-areas:"ten ten dung" "ngay bang gia";
+             gap:4px 10px;align-items:center}
+.goirow .oten{grid-area:ten;min-width:0}
+.goirow .ngaylb{grid-area:ngay}
+.goirow .bang{grid-area:bang;font-size:12px}
+.goirow .gialb{grid-area:gia}
+.goirow .dunglb{grid-area:dung}
+.goirow .nho2 input[data-k="days"]{width:96px}
+.goirow .nho2 input[data-k="price"]{width:92px}
+@media (min-width:900px){
+  .item.goirow{grid-template-columns:1fr auto 60px auto auto;grid-template-areas:"ten ngay bang gia dung"}
+}
+
+/* ============================================================
+   Gym đợt 3 — mục lớn, kéo thả, giờ ca, lịch sử chốt ca
+   ============================================================ */
+
+/* Tay cầm kéo thả. touch-action:none để ngón tay nắm vào đây là kéo, không
+   cuộn trang; chỗ khác trên dòng vẫn cuộn như thường. */
+.keo{flex:none;width:28px;align-self:stretch;display:flex;align-items:center;justify-content:center;
+     color:var(--tx2);font-size:18px;font-weight:700;letter-spacing:-3px;cursor:grab;touch-action:none;
+     user-select:none;-webkit-user-select:none}
+.keo:hover{color:var(--tx)}
+body.dangkeo,body.dangkeo *{cursor:grabbing!important;user-select:none;-webkit-user-select:none}
+.keocho{opacity:.35}
+.keobong{position:fixed;z-index:80;pointer-events:none;margin:0;opacity:.95;border-radius:12px;
+         background:var(--bg2);border:1px solid var(--acc)!important;box-shadow:0 14px 34px rgba(0,0,0,.45)}
+.keobong .dssp,.keobong .dsgoi{display:none}
+
+.dsnhom{display:flex;flex-direction:column;gap:12px}
+.grphead{gap:8px}
+.grphead .gten{font-weight:700;font-size:15px;min-width:0}
+.dssp:empty,.dsgoi:empty{min-height:56px;display:flex;align-items:center;justify-content:center}
+.dssp:empty::before,.dsgoi:empty::before{content:attr(data-trong);color:var(--tx3);font-size:13px}
+.item.spkeo{padding:0 14px 0 4px;gap:4px}
+.spkeo .nutmo{display:flex;align-items:center;gap:12px;padding:13px 0;text-align:left;min-width:0}
+
+/* Hàng gói tập có thêm tay cầm ở đầu, chiếm cả hai dòng. */
+.item.goirow{grid-template-columns:auto auto 1fr auto;
+             grid-template-areas:"keo ten ten dung" "keo ngay bang gia";padding-left:4px}
+.goirow .keo{grid-area:keo}
+@media (min-width:900px){
+  .item.goirow{grid-template-columns:auto 1fr auto 60px auto auto;grid-template-areas:"keo ten ngay bang gia dung"}
+}
+
+/* Quầy, mục "Tất cả": mỗi mục một khối có tên. */
+.spnhom h4{display:flex;align-items:center;gap:6px;margin:2px 0 8px;font-size:12.5px;font-weight:700;
+           color:var(--tx2);text-transform:uppercase;letter-spacing:.5px}
+.spnhom h4 span{font-size:11px;font-weight:600;padding:1px 7px;border-radius:99px;background:var(--bg3);color:var(--tx3)}
+.spnhom .sp{margin-bottom:16px}
+h4.goinhom{margin:14px 0 6px;font-size:13px;font-weight:700;color:var(--tx2)}
+h4.goinhom:first-of-type{margin-top:0}
+
+/* Chọn ca: giờ ca hiện ngay dưới tên; ca ngoài giờ nhận thì mờ, không bấm được. */
+.seg button small{display:block;font-size:11px;font-weight:500;opacity:.75;margin-top:2px}
+.seg button:disabled{opacity:.35;cursor:not-allowed}
+.field input.khoa,.field input:disabled{opacity:.75;cursor:not-allowed}
+
+/* Lịch sử chốt ca theo ngày. */
+.ngaynav{display:flex;gap:6px;align-items:center;margin-top:10px}
+.ngaynav input{flex:1;min-width:0;padding:9px 10px;border-radius:10px;background:var(--bg3);border:1px solid var(--line)}
+.ca1{padding:14px 16px;margin-bottom:12px}
+.ca1.dangmo{border-color:var(--warn)}
+.ca1dau{align-items:flex-start;margin-bottom:4px}
+.ctmuc{display:flex;justify-content:space-between;gap:10px;margin:14px 0 4px;font-size:13px}
+.ctmuc span{color:var(--tx3)}
+.ctdong{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:7px 0;
+        border-bottom:1px dashed var(--line);font-size:14px}
+button.ctdong:hover{background:var(--bg3)}
+.ctdong i{display:block;font-style:normal;font-size:12px;color:var(--tx3)}
+.ctdong .tienkh i{text-align:right}
+.kebang.ctket{padding:2px 0;margin:10px 0 12px}
+
+/* Lịch sử chốt ca: mỗi mục một khung, viền trái một màu cho dễ phân biệt. */
+.ctphan{margin-top:10px;padding:2px 12px 6px;border-radius:10px;background:var(--bg3);
+        border:1px solid var(--line);border-left:4px solid var(--tx3)}
+.ctphan.c-goi{border-left-color:var(--acc)}
+.ctphan.c-ban{border-left-color:var(--ok2)}
+.ctphan.c-chi{border-left-color:var(--bad)}
+.ctphan.c-ket{border-left-color:var(--warn)}
+.ctphan .ctmuc{margin:0 -12px 2px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:13.5px}
+.ctphan .ctdong:last-child{border-bottom:0}
+.ctphan .kdong{padding:8px 0;font-size:14px}
+.cttrong{padding:8px 0;font-size:13px;color:var(--tx3)}
+
+/* Tiền mặc định trong két. */
+.mdinh{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:10px;
+       border-top:1px dashed var(--line);font-size:13px;color:var(--tx2)}
+.mdinh b{color:var(--tx)}
+.mdinh em{font-style:normal;color:var(--warn)}
+.mdinh input{width:120px;font-size:15px}
+.card.mdbox{border-color:var(--acc);background:rgba(91,140,255,.08)}
+.canhchu{margin:8px 0 0;font-size:13px;color:var(--warn)}
+.canhchu[hidden]{display:none}
+
+/* Quy trình một ca trên màn Chấm công: dải 4 bước + một nút to cho bước tới. */
+.buoc.qt{margin:0 0 18px}
+.buoc.qt span{flex-direction:column;gap:4px;text-align:center;padding:8px 4px;font-size:12px;line-height:1.2}
+.punch.nhan{background:linear-gradient(160deg,#8fb0ff,var(--acc));color:#08122b;box-shadow:0 14px 40px rgba(91,140,255,.3)}
+.punch.quay{background:linear-gradient(160deg,#8fb0ff,var(--acc));color:#08122b;box-shadow:0 14px 40px rgba(91,140,255,.3);
+            max-height:min(34vh,220px);max-width:min(34vh,220px);margin:0 auto}
+.card.qtthe{padding:12px 14px;margin-bottom:14px}
+.card.qtthe p{margin:6px 0 10px}
+.card.qtthe.ok{border-color:var(--ok2);background:rgba(61,220,151,.07)}
+.qtphu{display:block;margin:14px auto 0}
+
+/* Lịch sử chốt ca: ai đi làm hôm đó. */
+.card.ailam{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:12px 16px;font-size:14px}
+.card.ailam b{width:100%;font-size:13px;color:var(--tx2)}
+.card.ailam i{font-style:normal;color:var(--tx3);font-size:12.5px;margin-left:4px}
+
+/* Máy quầy: chọn người nhận / chốt ca. */
+.card.nguoi{padding:12px 14px;margin-bottom:12px}
+.card.nguoi .slots{margin-top:8px}
+.card.nguoi .slot{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:9px 14px;border-radius:12px}
+.card.nguoi .slot small{font-size:11px;opacity:.7;font-weight:500}
+/* Điện thoại: việc cần làm ở máy quầy, và dấu "đang chờ máy quầy". */
+.qtviec{display:flex;gap:12px;align-items:flex-start}
+.qtso{flex:none;width:34px;height:34px;border-radius:99px;display:flex;align-items:center;justify-content:center;
+      font-weight:800;background:var(--acc);color:#fff}
+.qtviec b{font-size:15.5px}
+.qtcho{display:flex;align-items:center;justify-content:center;gap:8px;font-size:12.5px;color:var(--tx3);margin:2px 0 4px}
+.qtcho i{width:8px;height:8px;border-radius:99px;background:var(--ok);animation:nhay 1.4s ease-in-out infinite}
+@keyframes nhay{50%{opacity:.25}}
+.card.thumode{display:flex;align-items:center;gap:10px;padding:12px 14px;order:5}
+
+/* Đếm theo từng loại tờ: mỗi loại một ô riêng, tiền của loại đó hiện ngay dưới. */
+.menh{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}
+.menh .to1{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:10px;
+           border-radius:12px;background:var(--bg3);border:1px solid var(--line)}
+.menh .to1 .mg{width:auto;font-size:15px;font-weight:700;color:var(--tx);text-align:center}
+.menh .to1 input{text-align:center;font-size:18px;font-weight:700;padding:9px 6px;background:var(--bg2)}
+.menh .to1 input:focus{outline:none;border-color:var(--acc)}
+.menh .to1 .tt{font-style:normal;font-size:12px;color:var(--ok);text-align:center;min-height:15px}
+@media (min-width:900px){ .menh{grid-template-columns:repeat(5,minmax(0,1fr));gap:12px} }
+
+/* Lịch trực: bảy ngày xếp ngang. */
+.tuan{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-bottom:14px}
+.tngay{display:flex;flex-direction:column;gap:6px;padding:8px 3px;border-radius:12px;
+       background:var(--bg2);border:1px solid var(--line);min-width:0}
+.tngay.nay{border-color:var(--acc)}
+.tdau{text-align:center;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.tdau b{display:block;font-size:14px}
+.tdau span{font-size:11px;color:var(--tx3)}
+.tngay.nay .tdau b{color:var(--acc)}
+.tca{display:flex;flex-direction:column;gap:6px}
+.tca .slot{width:100%;padding:11px 0;border-radius:9px;font-size:11.5px;letter-spacing:-.2px;text-align:center}
+.tca .slot.done{display:flex;flex-direction:column;align-items:center;gap:1px;font-size:11.5px;white-space:normal}
+.tca .slot small{font-size:10px;opacity:.8;font-weight:500}
+@media (min-width:900px){
+  .tuan{gap:10px}
+  .tca .slot{letter-spacing:0}
+  .tngay{padding:12px 8px;gap:8px}
+  .tdau b{font-size:16px}
+  .tca .slot{padding:16px 4px;font-size:14.5px}
+}
+
+/* Quầy khi chưa nhận ca: hàng mờ đi, bấm không được, chỉ còn nút nhận ca. */
+.khoaban .sp,.khoaban .spnhom,.khoaban .chips{opacity:.35;pointer-events:none;filter:grayscale(.6)}
+.khoatin{display:flex;flex-direction:column;align-items:flex-start;gap:3px;width:100%;text-align:left}
+.khoatin .dim{font-size:13px}
+
+/* Rút két cuối ngày trong lịch sử theo ngày */
+.ca1.rut{border-left:3px solid var(--warn)}
+
+/* ---------- đợt 4: tập quá hạn, công nợ, thẻ HSSV ---------- */
+.card.odthe{border-left:3px solid var(--warn)}
+.card.odthe.du{border-left-color:var(--bad)}
+.odds{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.odngay{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:999px;background:var(--bg3, rgba(127,127,127,.15));font-size:13px}
+.odngay i{font-style:normal;color:var(--warn);font-size:11px}
+.odngay .xoa{margin:0;padding:0 2px;min-width:0;height:auto;line-height:1}
+.odxong{margin-top:10px;color:var(--ok);font-weight:600}
+.card.hssvthe{display:flex;align-items:center;gap:10px}
+.card.hssvthe .dim{display:block;margin-top:2px}
+.card.hssvthe.ok{border-left:3px solid var(--ok)}
+.card.hssvthe.warn{border-left:3px solid var(--warn)}
+.card.hssvthe.bad{border-left:3px solid var(--bad)}
+.nodo{color:var(--warn)}
+.nocai{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.nocai .bat{flex:1;min-width:220px;margin-top:4px}
+.nohm{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--tx2)}
+.nohm input{width:130px}
+.nods{margin-top:10px}
+.tienkh.tra{color:var(--ok)}
+.tienkh.ghino{color:var(--warn)}
+.tienkh i{display:block;font-style:normal;font-size:11px;font-weight:400;color:var(--tx3)}
+.nochon{margin:0 0 12px;padding:10px;border-radius:10px;border:1px dashed var(--warn)}
+.nochon .slots{margin-top:8px;max-height:220px;overflow:auto}
+.card.hssvchup{margin-top:12px;border-left:3px solid var(--acc, #6c8cff)}
+.anhthe{display:block;width:100%;max-width:420px;max-height:320px;object-fit:contain;border-radius:10px;
+  margin:10px 0;background:#000;cursor:zoom-in}
+.anhthe.to{max-width:100%;max-height:none;cursor:zoom-out}
+.card.thehs{display:flex;flex-direction:column;gap:6px}
+.zalothe{margin:10px 0;padding:10px 12px;border-radius:10px;background:rgba(0,104,255,.10);border:1px solid rgba(0,104,255,.35);font-size:14px}

@@ -1,0 +1,1072 @@
+/* Các màn hình. Mỗi hàm trả về chuỗi HTML, app.js gắn vào #view và lo
+   phần bấm nút. Tách ra vậy để sửa giao diện không đụng vào luồng.     */
+
+const esc = s => String(s == null ? '' : s)
+  .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+/* "7.5" giờ đọc khó hơn "7g30" khi nói chuyện lương. */
+const gio = h => {
+  const m = Math.round((h || 0) * 60);
+  return m < 60 ? m + ' phút' : Math.floor(m/60) + 'g' + (m%60 ? String(m%60).padStart(2,'0') : '');
+};
+
+/* Thẻ "Giờ theo bộ phận" trong bảng công một người.
+
+   Người làm cả gym lẫn barber thì hai bên hai hệ số, nên tổng giờ nhân một
+   con số là trả sai. Bảng này là chỗ khai hệ số của từng bên — ngay cạnh
+   số giờ của bên đó, để nhìn phát biết mình đang đặt giá cho việc gì.
+
+   Nhân viên xem bảng của chính mình thì chỉ thấy GIỜ: máy chủ không gửi
+   hệ số lẫn tiền xuống, nên ở đây không có gì để giấu cả. */
+/* Đếm BUỔI, không đếm dòng. Người nhận cả gym lẫn barber cho một buổi thì
+   có hai dòng, nhưng họ vẫn chỉ đi làm một buổi — hiện "12 buổi" cho sáu
+   buổi đăng ký là nói sai với chính người vừa bấm. */
+function demBuoi(chosen){
+  return new Set((chosen || []).map(k => k.split('|').slice(0, 2).join('|'))).size;
+}
+
+function bangBoPhan(d, suaDuoc, tienVN){
+  const ds = d.departments || [];
+  /* Một dòng duy nhất và không có giờ nào thì chẳng nói thêm được gì. */
+  if (!ds.length || (ds.length === 1 && !ds[0].hours && !suaDuoc)) return '';
+
+  const dong = b => `<div class="item">
+    <div class="grow">
+      <b>${b.color ? `<span class="dot" style="background:${esc(b.color)}"></span> ` : ''}${esc(b.name)}</b>
+      ${b.id === 0 && b.hours && suaDuoc
+        ? '<div class="dim" style="color:var(--warn)">ca chưa ghi bộ phận — bấm ✎ ở dòng ngày để bổ sung</div>'
+        : ''}
+    </div>
+    <span class="badge${b.hours ? ' on' : ''}">${gio(b.hours)}</span>
+    ${suaDuoc ? `<span class="hsô">
+        <input class="rateinp bprate" inputmode="decimal" data-bp="${b.id}"
+               placeholder="đặt" value="${b.rate ? tienVN(b.rate) : ''}"
+               title="${b.own ? 'hệ số riêng của bên này' : 'đang lấy hệ số chung'}">
+        ${b.id > 0 && !b.own && b.rate ? '<i class="chung">chung</i>' : ''}
+      </span>
+      <span class="dim tienbp">${b.pay ? tienVN(b.pay) : ''}</span>` : ''}
+  </div>`;
+
+  return `<div class="card grp" style="margin-bottom:12px">
+    <div class="row grphead">
+      <div class="grow"><b>Giờ theo bộ phận</b></div>
+      ${suaDuoc ? '<span class="dim">hệ số</span>' : ''}
+    </div>
+    <div class="list">${ds.map(dong).join('')}</div>
+    ${suaDuoc ? `<p class="dim" style="padding:10px 14px;margin:0">
+      Để trống là dùng hệ số chung. Gõ số vào một bên là đặt riêng cho bên đó.</p>` : ''}
+  </div>`;
+}
+
+const Views = {
+
+/* ---------------- đăng nhập ---------------- */
+login(){
+  return `<div class="login">
+    <div class="logo">🏋</div>
+    <h1>Vĩnh Tường Gym</h1>
+    <form id="loginForm">
+      <div class="field">
+        <label>Số điện thoại</label>
+        <input name="phone" type="tel" inputmode="numeric" autocomplete="username"
+               placeholder="09xx xxx xxx" required>
+      </div>
+      <div class="field">
+        <label>Mật khẩu</label>
+        <input name="password" type="password" autocapitalize="off"
+               autocorrect="off" spellcheck="false"
+               autocomplete="current-password" placeholder="••••••••" required>
+      </div>
+      <button class="btn pri" type="submit">Đăng nhập</button>
+    </form>
+    <p class="dim" style="text-align:center;margin-top:18px">
+      Quên mật khẩu thì nhắn quản lý đặt lại giúp.</p>
+  </div>`;
+},
+
+/* ---------------- màn hình chính của nhân viên ---------------- */
+/* Chỉ một nút. Mở app lên là biết phải làm gì, không cần đọc gì thêm. */
+home(st, boPhan, f){
+  const inShift = st.in_shift;
+  const dsBp    = st.departments || [];
+
+  /* Người làm được nhiều bên phải nói rõ hôm nay trực bên nào — cuối tháng
+     mỗi bên một hệ số, không tách ra thì trả bằng con số nào cũng sai.
+     Người chỉ làm một bên không thấy phần này, máy chủ tự điền cho họ. */
+  const chonBp = (!inShift && dsBp.length > 1) ? `
+    <div style="margin-bottom:16px">
+      <div class="dim" style="margin-bottom:6px">Hôm nay trực bên nào?</div>
+      <div class="slots">
+        ${dsBp.map(d => `<button class="slot${d.id === boPhan ? ' on' : ''}"
+           data-act="pickBp" data-id="${d.id}">${esc(d.name)}</button>`).join('')}
+      </div>
+    </div>` : '';
+
+  const chuaChon = !inShift && dsBp.length > 1 && !boPhan;
+
+  return `<div class="wrap">
+    <div class="row" style="margin-bottom:20px">
+      <div class="grow">
+        <h2>Chào ${esc(API.user.name)}</h2>
+        <div class="dim">${inShift
+          ? 'Đang trong ca từ ' + esc(st.since_time)
+            + (st.department ? ' · ' + esc(st.department) : '')
+          : 'Chưa vào ca hôm nay'}</div>
+      </div>
+      <button class="badge" data-act="logout">Thoát</button>
+    </div>
+
+    ${chonBp}
+
+    ${f ? Views.quyTrinh(st, f, chuaChon) : `<button class="punch ${inShift ? 'out' : ''}" data-act="punch"
+            ${chuaChon ? 'disabled' : ''}>
+      ${inShift ? 'RA CA' : 'VÀO CA'}
+      <small>${inShift ? 'đã làm ' + gio(st.today_open_hours)
+                       : (chuaChon ? 'chọn bên ở trên đã' : 'bấm để bắt đầu')}</small>
+    </button>`}
+
+    <div class="stats" style="margin-top:22px">
+      <div class="stat">
+        <div class="n">${gio(st.week_hours)}</div>
+        <div class="l">Tuần này</div>
+      </div>
+      <div class="stat">
+        <div class="n">${inShift ? gio(st.today_open_hours) : '—'}</div>
+        <div class="l">Ca đang mở</div>
+      </div>
+    </div>
+  </div>`;
+},
+
+/* ---------------- nhập mã ---------------- */
+/* Hiện ra sau khi bấm nút to. Bàn phím số bật sẵn, đủ 6 số là tự gửi —
+   không phải với tay bấm thêm nút xác nhận. */
+punch(inShift, mode){
+  const tieuDe = inShift ? 'Ra ca' : 'Vào ca';
+
+  /* Chế độ định vị: không có gì để gõ. Mở màn hình ra là app tự đo vị trí
+     rồi gửi — nhân viên chỉ nhìn, không thao tác. */
+  if (mode === 'gps') return `<div class="wrap">
+    <div class="row" style="margin-bottom:18px">
+      <button class="badge" data-act="back">‹ Quay lại</button>
+    </div>
+    <h2>${tieuDe}</h2>
+    <div class="card" style="text-align:center;padding:34px 18px" id="gpsBox">
+      <div style="font-size:40px;margin-bottom:10px">📍</div>
+      <b id="gpsMsg">Đang xác định vị trí…</b>
+      <p class="dim" id="gpsSub" style="margin:8px 0 0">
+        Giữ máy ở chỗ thoáng, việc này mất vài giây.</p>
+    </div>
+    <button class="btn" data-act="retryGps" id="retryGps" hidden>Thử lại</button>
+  </div>`;
+
+  return `<div class="wrap">
+    <div class="row" style="margin-bottom:18px">
+      <button class="badge" data-act="back">‹ Quay lại</button>
+    </div>
+    <h2>${tieuDe}</h2>
+    <p class="muted" style="margin:4px 0 20px">
+      Nhập 6 số đang hiện trên màn hình ở quầy.</p>
+
+    <input class="codebox" id="code" type="text" inputmode="numeric"
+           maxlength="6" placeholder="——————" autocomplete="off" autofocus>
+
+    <button class="btn pri" id="submitCode" style="margin-top:16px" disabled>
+      Xác nhận</button>
+    <p class="dim" style="text-align:center;margin-top:14px">
+      Mã đổi 30 giây một lần. Gõ sai thì nhìn lại màn hình quầy rồi gõ lại.</p>
+  </div>`;
+},
+
+/* ---------------- cài đặt ---------------- */
+settings(s){
+  const chon = (v, nhan, mo) =>
+    `<label class="pick${s.punch_mode===v?' on':''}">
+       <input type="radio" name="mode" value="${v}" ${s.punch_mode===v?'checked':''}>
+       <div><b>${nhan}</b><div class="dim">${mo}</div></div>
+     </label>`;
+
+  return `<div class="wrap">
+    <h2>Cài đặt</h2>
+    <p class="dim" style="margin:2px 0 14px">Cách nhân viên được phép chấm công</p>
+
+    <div class="card">
+      ${chon('gps','Chỉ định vị',
+             'Đứng trong bán kính quán là chấm được. Không cần ai trực màn hình.')}
+      ${chon('code','Chỉ mã 6 số',
+             'Gõ mã hiện trên màn hình ở quầy. Không cần bật định vị.')}
+      ${chon('both','Cả hai',
+             'Vừa phải có mặt trong bán kính, vừa phải gõ mã. Chặt nhất.')}
+    </div>
+
+    <div class="card" id="gpsSettings" ${s.punch_mode==='code'?'hidden':''}>
+      <h3>Vị trí quán</h3>
+      <p class="dim" style="margin:-4px 0 12px">
+        ${s.shop_lat
+          ? 'Đã đặt: ' + Number(s.shop_lat).toFixed(5) + ', ' + Number(s.shop_lng).toFixed(5)
+          : '<span style="color:var(--warn)">Chưa đặt — nhân viên chưa chấm công được.</span>'}
+      </p>
+      <button class="btn" data-act="getShopPos">
+        ${s.shop_lat ? 'Đặt lại theo vị trí hiện tại' : 'Lấy vị trí hiện tại'}</button>
+      <p class="dim" style="margin:10px 0 0">Bấm khi bạn đang đứng tại quán.</p>
+
+      <div class="field" style="margin-top:16px">
+        <label>Bán kính cho phép</label>
+        <select id="radius">
+          ${[50,100,150,200,300,500].map(r =>
+            `<option value="${r}"${s.shop_radius_m===r?' selected':''}>${r}m</option>`).join('')}
+        </select>
+      </div>
+      <p class="dim">GPS trong nhà thường lệch 20–50m, nên đặt dưới 100m dễ chặn nhầm
+        người đang đứng ngay trong quán.</p>
+    </div>
+
+    <div class="card" id="kioskSettings" ${s.punch_mode==='gps'?'hidden':''}>
+      <h3>Màn hình ở quầy</h3>
+      <p class="dim" style="margin:-4px 0 12px">
+        Cấp cho máy đặt ở quầy một đường dẫn riêng. Mở một lần trên máy đó,
+        từ đó nó tự hiện mã mãi mãi — bạn không cần đăng nhập giúp nữa.</p>
+      <button class="btn" data-act="kioskLink">
+        ${s.has_kiosk ? 'Cấp đường dẫn mới' : 'Tạo đường dẫn cho máy quầy'}</button>
+      ${s.has_kiosk ? `<p class="dim" style="margin:10px 0 0">
+        Đã cấp một đường dẫn. Cấp mới sẽ làm đường dẫn cũ hết hiệu lực —
+        dùng khi máy quầy bị mất hoặc thanh lý.</p>` : ''}
+    </div>
+
+    <button class="btn pri" data-act="saveSettings">Lưu</button>
+  </div>`;
+},
+
+/* ---------------- bảng công của tôi ---------------- */
+me(data){
+  const rows = data.rows.length ? data.rows.map(r => `
+    <div class="item">
+      <div class="grow">
+        <b>${esc(r.date.slice(8) + '/' + r.date.slice(5,7))}</b>
+        <span class="dim"> ${esc(r.in)}${r.out ? ' → ' + esc(r.out) : ' → đang mở'}</span>
+      </div>
+      ${r.flags.length ? '<span class="badge warn">!</span>' : ''}
+      <span class="badge">${r.out ? gio(r.hours) : '…'}</span>
+    </div>`).join('')
+    : '<div class="item"><span class="muted">Tháng này chưa có ca nào.</span></div>';
+
+  return `<div class="wrap">
+    <h2>Công của tôi</h2>
+    <p class="dim" style="margin:2px 0 14px">Tháng ${esc(data.month)}</p>
+    <div class="stats">
+      <div class="stat"><div class="n">${gio(data.total_hours)}</div><div class="l">Tổng giờ</div></div>
+      <div class="stat"><div class="n">${data.rows.length}</div><div class="l">Số ca</div></div>
+    </div>
+    <div class="list">${rows}</div>
+  </div>`;
+},
+
+/* ---------------- quản lý: hôm nay ---------------- */
+today(data, g){
+  const rows = data.rows.length ? data.rows.map(r => {
+    /* Cờ nào cũng dịch ra tiếng người — "FAR_AWAY" không nói lên điều gì
+       lúc đang vội. */
+    const canhbao = r.flags.map(f => ({
+      FAR_AWAY:     `cách quán ${r.in_dist_m}m`,
+      NO_CLOCK_OUT: 'quên chấm ra',
+      TOO_LONG:     'ca dài bất thường',
+      EDITED:       'đã sửa giờ'
+    }[f] || f));
+
+    /* Bấm vào là mở thẳng màn sửa giờ của đúng người, đúng ngày. Danh sách
+       cờ nằm ngay đây, nên chỗ nhìn thấy lỗi cũng phải là chỗ sửa được. */
+    return `<button class="item" style="width:100%;text-align:left"
+              data-act="empDay" data-emp="${r.employee_id}" data-date="${esc(data.date)}">
+      <div class="grow">
+        <b>${esc(r.employee)}</b>
+        ${r.department ? `<span class="dim"> · ${esc(r.department)}</span>` : ''}
+        <div class="dim">${esc(r.in)}${r.out ? ' → ' + esc(r.out) : ''}
+          ${canhbao.length ? '· <span style="color:var(--warn)">' + esc(canhbao.join(', ')) + '</span>' : ''}
+        </div>
+      </div>
+      ${r.in_shift
+        ? '<span class="badge on">đang làm</span>'
+        : `<span class="badge">${gio(r.hours)}</span>`}
+      <span class="dim">›</span>
+    </button>`;
+  }).join('')
+  : '<div class="item"><span class="muted">Chưa ai chấm công hôm nay.</span></div>';
+
+  const dangLam = data.rows.filter(r => r.in_shift).length;
+  /* "Đã sửa giờ" không phải việc cần làm — quản lý sửa xong rồi. Đếm nó
+     vào đây thì số cảnh báo không bao giờ về 0 và người ta thôi nhìn nó. */
+  const coCo    = data.rows.filter(r => r.flags.some(f => f !== 'EDITED')).length;
+
+  return `<div class="wrap">
+    <h2>Hôm nay</h2>
+    <p class="dim" style="margin:2px 0 14px">${esc(data.date)}</p>
+    ${g ? Views.gymToday(g) : ''}
+    <div class="stats">
+      <div class="stat"><div class="n">${dangLam}</div><div class="l">Đang trong ca</div></div>
+      <div class="stat"><div class="n"${coCo ? ' style="color:var(--warn)"' : ''}>${coCo}</div>
+           <div class="l">Cần xem lại</div></div>
+    </div>
+    <div class="list">${rows}</div>
+    <button class="btn ghost" data-act="kiosk" style="margin-top:14px">
+      Mở màn hình mã cho quầy</button>
+  </div>`;
+},
+
+/* ---------------- bảng công một người, theo ngày ---------------- */
+
+/* Dựng đúng dạng bảng đang dùng: mỗi ngày một dòng, ngày nghỉ vẫn để dòng
+   trống cho đủ tháng — nhìn phát thấy hôm nào không đi làm, khỏi dò. */
+employeeSheet(d, dsNhanVien){
+  const tienVN = n => n.toLocaleString('vi-VN', {maximumFractionDigits: 1});
+
+  /* Quản lý và chủ được sửa giờ; nhân viên thì không thấy cột này. */
+  const suaDuoc = API.isManager();
+
+  const hang = d.rows.map(r => {
+    const nghi = !r.in;
+    const canhBao = r.flags.length
+      ? ` <span class="badge warn" title="${esc(r.flags.join(', '))}">!</span>` : '';
+
+    return `<tr class="${nghi ? 'nghi' : ''}">
+      <th>Ngày ${r.day}</th>
+      <td class="num">${r.in || ''}</td>
+      <td class="num">${r.out || (r.open ? '<i>đang làm</i>' : '')}</td>
+      <td class="num">${r.hours ? r.hours.toFixed(1).replace('.', ',') : ''}${canhBao}</td>
+      <td class="ghichu">${!r.ids.length ? ''
+        : suaDuoc
+          ? `<button class="notebtn" data-act="attDay" data-day="${r.day}"
+               >${r.note ? esc(r.note) : '+'}</button>`
+          : esc(r.note)}</td>
+      ${suaDuoc ? `<td class="sua"><button class="suabtn" data-act="attDay"
+           data-day="${r.day}" title="Sửa giờ ngày ${r.day}">${r.in ? '✎' : '+'}</button></td>` : ''}
+    </tr>`;
+  }).join('');
+
+  return `<div class="wrap wide">
+    <div class="row" style="margin-bottom:12px">
+      <div class="grow"><h2>Bảng công</h2></div>
+      <input type="month" id="month" value="${esc(d.month)}"
+             style="padding:8px;border-radius:10px;background:var(--bg3);border:1px solid var(--line)">
+    </div>
+
+    ${dsNhanVien ? `<div class="chips">
+      ${dsNhanVien.map(e => `<button class="chip${e.id===d.employee.id?' on':''}"
+         data-act="pickEmp" data-id="${e.id}">${esc(e.name)}</button>`).join('')}
+    </div>` : ''}
+
+    <!-- Tên và tổng giờ để ngoài bảng: bảng phải cuộn ngang, mà hai thứ
+         này thì lúc nào cũng cần thấy. -->
+    <div class="card hscard">
+      <div class="grow"><b>${esc(d.employee.name)}</b>
+        <div class="dim">${d.work_days} ngày làm trong tháng</div></div>
+      <div style="text-align:right">
+        <div class="dim">Tổng giờ</div>
+        <b style="font-size:17px">${tienVN(d.total_hours)}</b>
+      </div>
+    </div>
+
+    ${bangBoPhan(d, suaDuoc, tienVN)}
+
+    <div class="tblwrap">
+      <table class="cong">
+        <thead>
+          <tr><th></th><th>Giờ vào</th><th>Giờ ra</th><th>Số giờ làm</th><th>Ghi chú</th>
+              ${suaDuoc ? '<th>Sửa</th>' : ''}</tr>
+        </thead>
+        <tbody>${hang}</tbody>
+        <tfoot>
+          <tr><th colspan="3">Tổng giờ</th>
+              <td class="num tong">${tienVN(d.total_hours)}</td><td></td>
+              ${suaDuoc ? '<td></td>' : ''}</tr>
+          ${d.total_pay !== null ? `<tr><th colspan="3">Thành tiền</th>
+              <td class="num tong tien">${tienVN(d.total_pay)}</td><td></td>
+              ${suaDuoc ? '<td></td>' : ''}</tr>` : ''}
+        </tfoot>
+      </table>
+    </div>
+
+    <div class="row" style="margin-top:12px;gap:8px">
+      <button class="btn ghost" data-act="csvEmp">Tải file CSV</button>
+      ${suaDuoc ? `<button class="btn ghost" data-act="tab" data-id="timesheet"
+         >‹ Cả quán</button>` : ''}
+    </div>
+  </div>`;
+},
+
+/* ---------------- quản lý: sửa công một ngày ---------------- */
+
+/* Nhân viên về mà quên bấm "Ra ca", hoặc quên bấm cả lúc vào — chuyện xảy
+   ra hàng tuần. Không có màn hình này thì cách duy nhất là sửa thẳng vào
+   cơ sở dữ liệu, tức là không ai sửa được.
+
+   Sửa xong hệ thống vẫn gắn cờ "đã sửa giờ" và ghi lại giá trị cũ. Đó là
+   chỗ khác Google Sheet: sửa thì được, nhưng sửa lén thì không. */
+attEdit(d){
+  const ngay = d.date.slice(8) + '/' + d.date.slice(5, 7) + '/' + d.date.slice(0, 4);
+  const dsBp = d.departments || [];
+
+  const ca = (r, i) => `
+    <div class="card ca" data-ca="${r.id || 0}">
+      <div class="row" style="margin-bottom:10px">
+        <b class="grow">${r.id ? 'Ca ' + (i + 1) : 'Thêm ca mới'}</b>
+        ${r.flags && r.flags.length
+          ? `<span class="badge warn">${esc(r.flags.map(f => ({
+               FAR_AWAY: 'ở xa quán', NO_CLOCK_OUT: 'quên chấm ra',
+               TOO_LONG: 'ca quá dài', EDITED: 'đã sửa'
+             }[f] || f)).join(', '))}</span>` : ''}
+      </div>
+      <div class="hai">
+        <div class="field" style="margin:0">
+          <label>Giờ vào</label>
+          <input class="cin" type="time" value="${esc(r.in || '')}">
+        </div>
+        <div class="field" style="margin:0">
+          <label>Giờ ra <span class="dim">— trống = chưa ra</span></label>
+          <input class="cout" type="time" value="${esc(r.out || '')}">
+        </div>
+      </div>
+      ${dsBp.length ? `<div class="field" style="margin:10px 0 0">
+        <label>Bộ phận <span class="dim">— để tính đúng hệ số của bên đó</span></label>
+        <select class="cbp">
+          <option value="0">— chưa ghi —</option>
+          ${dsBp.map(b => `<option value="${b.id}"${b.id === (r.department_id || 0) ? ' selected' : ''}
+             >${esc(b.name)}</option>`).join('')}
+        </select>
+      </div>` : ''}
+      <div class="field" style="margin:10px 0 0">
+        <label>Ghi chú</label>
+        <input class="cnote" type="text" value="${esc(r.note || '')}"
+               placeholder="vd: quên chấm ra, đã hỏi lại">
+      </div>
+      <div class="row" style="margin-top:10px;gap:8px">
+        <button class="btn pri" data-act="attSave" data-id="${r.id || 0}"
+          >${r.id ? 'Lưu ca này' : 'Thêm ca'}</button>
+        ${r.id ? `<button class="btn ghost" data-act="attDel" data-id="${r.id}"
+             style="max-width:110px">Xoá</button>` : ''}
+      </div>
+    </div>`;
+
+  return `<div class="wrap">
+    <div class="row" style="margin-bottom:14px">
+      <button class="badge" data-act="tab" data-id="me">‹ Quay lại</button>
+    </div>
+    <h2>Sửa công</h2>
+    <p class="dim" style="margin:2px 0 14px">${esc(d.employee.name)} · ngày ${ngay}</p>
+
+    ${d.rows.map(ca).join('')}
+    ${ca({}, 0)}
+
+    <p class="dim" style="margin-top:14px">
+      Giờ ra sớm hơn giờ vào thì hiểu là ca đêm, tính sang hôm sau.
+      Mọi lần sửa đều được ghi lại: sửa gì, ai sửa, lúc nào.</p>
+  </div>`;
+},
+
+/* ---------------- quản lý: bảng công tháng ---------------- */
+
+/* Chia thành từng thẻ theo bộ phận. Cả quán mười mấy người xếp thành một
+   danh sách dài thì lúc cần biết "barber tháng này bao nhiêu giờ" phải tự
+   nhặt tên ra mà cộng. Mỗi người chỉ nằm ở đúng một thẻ — bộ phận chính —
+   nên cộng tổng các thẻ đúng bằng tổng quán.
+
+   Bấm vào một người là mở thẳng bảng công theo ngày của người đó, giống hệt
+   mục "Công của tôi". */
+timesheet(data){
+  const nguoi = r => `
+    <button class="item" style="width:100%;text-align:left"
+            data-act="empSheet" data-id="${r.employee_id}">
+      <div class="grow">
+        <b>${esc(r.name)}</b>
+        <div class="dim">${r.shifts ? r.shifts + ' ca' : 'chưa có ca nào'}${
+          r.flagged ? ' · <span style="color:var(--warn)">' + r.flagged + ' ca cần xem lại</span>' : ''}</div>
+      </div>
+      <span class="badge${r.hours ? ' on' : ''}">${gio(r.hours)}</span>
+      <span class="dim">›</span>
+    </button>`;
+
+  const the = g => `
+    <div class="card grp">
+      <div class="row grphead">
+        <span class="dot" style="background:${esc(g.color || 'var(--tx3)')}"></span>
+        <div class="grow"><b>${esc(g.name)}</b>
+          <div class="dim">${g.rows.length} người · ${g.shifts} ca</div></div>
+        <span class="badge${g.hours ? ' on' : ''}">${gio(g.hours)}</span>
+      </div>
+      <div class="list">${g.rows.map(nguoi).join('')}</div>
+    </div>`;
+
+  const tong  = data.rows.reduce((s, r) => s + r.hours, 0);
+  const soCo  = data.rows.reduce((s, r) => s + r.flagged, 0);
+  const nhom  = (data.groups || []).filter(g => g.rows.length);
+
+  return `<div class="wrap wide">
+    <div class="row" style="margin-bottom:14px">
+      <div class="grow"><h2>Bảng công cả quán</h2>
+        <div class="dim">Tháng ${esc(data.month)}</div></div>
+      <input type="month" id="month" value="${esc(data.month)}"
+             style="padding:8px;border-radius:10px;background:var(--bg3);border:1px solid var(--line)">
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="n">${gio(tong)}</div><div class="l">Tổng giờ cả quán</div></div>
+      <div class="stat"><div class="n"${soCo ? ' style="color:var(--warn)"' : ''}>${soCo}</div>
+           <div class="l">Ca cần xem lại</div></div>
+    </div>
+
+    <div class="grps">${nhom.map(the).join('')}</div>
+
+    <button class="btn ghost" data-act="csv" style="margin-top:14px">Tải file CSV</button>
+  </div>`;
+},
+
+/* ---------------- quản lý: nhân viên ---------------- */
+staff(rows, depts){
+  const tenBp = {}; depts.forEach(d => tenBp[d.id] = d.name);
+
+  const list = rows.map(r => `
+    <button class="item" style="width:100%;text-align:left" data-act="editEmp" data-id="${r.id}">
+      <div class="grow">
+        <b>${esc(r.name)}</b>${r.role !== 'staff' ? ` <span class="badge">${esc({manager: 'Quản lý', owner: 'Chủ', counter: '🖥 Máy quầy'}[r.role] || r.role)}</span>` : ''}
+        <div class="dim">${esc(r.phone)}
+          ${r.rate ? ' · hệ số ' + r.rate : ''}</div>
+        <div class="slots" style="margin-top:5px">
+          ${r.departments.length
+            ? r.departments.map(id => `<span class="slot done">${esc(tenBp[id] || '?')}</span>`).join('')
+            : '<span class="dim">mọi bộ phận</span>'}
+        </div>
+      </div>
+      ${r.active ? '<span class="dim">›</span>' : '<span class="badge bad">đã nghỉ</span>'}
+    </button>`).join('');
+
+  return `<div class="wrap">
+    <h2>Nhân viên</h2>
+    <p class="dim" style="margin:2px 0 14px">${rows.filter(r=>r.active).length} người đang làm</p>
+    <div class="list">${list}</div>
+    <button class="btn pri" data-act="editEmp" data-id="0" style="margin-top:14px">
+      + Thêm nhân viên</button>
+    <p class="dim" style="margin-top:10px">
+      Người chưa gán bộ phận nào thì xếp được vào mọi bộ phận.</p>
+  </div>`;
+},
+
+/* Màn hình sửa một người. Cũng dùng luôn cho "thêm mới" — cùng những ô đó,
+   khác mỗi chỗ PIN bắt buộc hay không. */
+staffEdit(e, depts){
+  const moi = !e.id;
+  const thuoc = new Set(e.departments || []);
+
+  return `<div class="wrap">
+    <div class="row" style="margin-bottom:16px">
+      <button class="badge" data-act="tab" data-id="staff">‹ Quay lại</button>
+    </div>
+    <h2>${moi ? 'Thêm nhân viên' : esc(e.name)}</h2>
+
+    <form id="empForm">
+      <!-- Tên trường KHÔNG được đặt là "id": các ô trong form được truy
+           cập qua form.<name>, nên name="id" sẽ che mất thuộc tính id của
+           chính thẻ form, và mọi chỗ kiểm tra form.id đều hỏng. -->
+      <input type="hidden" name="empId" value="${e.id || 0}">
+      <div class="field">
+        <label>Tên</label>
+        <input name="name" value="${esc(e.name || '')}" required autocomplete="off">
+      </div>
+      <div class="field">
+        <label>Số điện thoại (dùng để đăng nhập)</label>
+        <input name="phone" type="tel" inputmode="numeric" value="${esc(e.phone || '')}" required>
+      </div>
+      <div class="field">
+        <label>Mật khẩu ${moi ? '(ít nhất 6 ký tự)' : '— để trống nếu không đổi'}</label>
+        <!-- autocapitalize/autocorrect phải tắt: ô này là type="text" để quản
+             lý đọc lại được cái mình vừa gõ, mà bàn phím điện thoại thì tự
+             viết hoa chữ đầu và tự chèn dấu cách sau gợi ý từ. Đặt
+             "matkhau" hoá ra "Matkhau ", rồi nhân viên gõ đúng vẫn không
+             vào được, và máy chỉ biết báo "sai mật khẩu". -->
+        <input name="password" type="text" autocapitalize="off"
+               autocorrect="off" spellcheck="false"
+               placeholder="${moi ? 'bắt buộc' : 'không đổi'}" autocomplete="new-password">
+      </div>
+      <div class="field">
+        <label>Hệ số — tiền một giờ công (nghìn đồng)</label>
+        <input name="rate" type="text" inputmode="decimal" value="${e.rate || ''}" placeholder="0">
+      </div>
+
+      <div class="card">
+        <h3>Làm được bộ phận nào</h3>
+        <div class="slots">
+          ${depts.map(d => `<label class="slot${thuoc.has(d.id) ? ' on' : ''}" data-chip="${d.id}">
+             <input type="checkbox" name="dept" value="${d.id}"
+                    ${thuoc.has(d.id) ? 'checked' : ''} hidden>${esc(d.name)}</label>`).join('')}
+        </div>
+        <p class="dim" style="margin:10px 0 0">
+          Không chọn gì = xếp được vào mọi bộ phận.</p>
+      </div>
+
+      <div class="field">
+        <label>Vai trò</label>
+        <select name="role">
+          <option value="staff"${e.role==='staff'||!e.role?' selected':''}>Nhân viên</option>
+          <option value="manager"${e.role==='manager'?' selected':''}>Quản lý</option>
+          <option value="owner"${e.role==='owner'?' selected':''}>Chủ</option>
+          <option value="counter"${e.role==='counter'?' selected':''}>Máy quầy (máy tính ở quầy)</option>
+        </select>
+        <p class="dim" style="margin:6px 0 0">Máy quầy: đăng nhập trên máy tính ở quầy để bán hàng, nhận ca / chốt ca giúp
+          người đang trong ca. Không chấm công, không tính lương, không xem doanh thu.</p>
+      </div>
+
+      ${moi ? '' : `<label class="pick${e.active ? ' on' : ''}" style="margin-bottom:12px">
+        <input type="checkbox" name="active" ${e.active ? 'checked' : ''}>
+        <div><b>Còn đang làm</b>
+          <div class="dim">Bỏ tick khi nghỉ việc. Dữ liệu công cũ vẫn giữ nguyên.</div></div>
+      </label>`}
+
+      <button class="btn pri" type="submit">${moi ? 'Thêm' : 'Lưu'}</button>
+    </form>
+  </div>`;
+},
+
+/* ---------------- đổi mật khẩu ---------------- */
+doiMatKhau(){
+  return `<div class="wrap">
+    <div class="row" style="margin-bottom:16px">
+      <button class="badge" data-act="tab" data-id="more">‹ Quay lại</button>
+    </div>
+    <h2>Đổi mật khẩu</h2>
+    <form id="pwForm" style="margin-top:14px">
+      <div class="field">
+        <label>Mật khẩu hiện tại</label>
+        <input name="old_password" type="password" autocomplete="current-password" required>
+      </div>
+      <div class="field">
+        <label>Mật khẩu mới (ít nhất 6 ký tự)</label>
+        <input name="new_password" type="password" autocomplete="new-password" required>
+      </div>
+      <div class="field">
+        <label>Nhập lại mật khẩu mới</label>
+        <input name="confirm" type="password" autocomplete="new-password" required>
+      </div>
+      <button class="btn pri" type="submit">Đổi mật khẩu</button>
+    </form>
+    <p class="dim" style="margin-top:12px">
+      Đổi xong, các thiết bị khác đang đăng nhập sẽ bị đăng xuất.</p>
+  </div>`;
+},
+
+/* ---------------- bảng lương ---------------- */
+
+/* Mỗi khoản một dòng, cộng lại ra lương tháng. Bấm vào ô nào sửa ô đó,
+   và "+ Thêm dòng" y như chèn dòng trong Excel. */
+payroll(d, dsNhanVien){
+  const so = n => n.toLocaleString('vi-VN', {maximumFractionDigits: 1});
+
+  /* Mỗi ô là một <input> thật, gõ thẳng vào rồi rời ô là lưu. Trước đây
+     dùng hộp thoại prompt() — trình duyệt chặn nó trong chế độ "thêm vào
+     màn hình chính", nên bấm vào ô không có gì xảy ra và không báo lỗi. */
+  const hang = d.rows.map(r => {
+    const tuGio = r.source === 'hours';
+    return `<tr data-id="${r.id}">
+      <td class="khoancol">
+        <input class="o oten" data-f="label" value="${esc(r.label)}"
+               placeholder="tên khoản">
+        ${!d.split && r.department ? `<span class="bptag">${esc(r.department)}</span>` : ''}
+        ${r.warn_total ? `<span class="bptag canh"
+             title="Dòng này nhân với TỔNG giờ cả tháng, mà số giờ đó đã được trả ở các bảng theo bên. Để yên là trả trùng."
+             >tính trên TỔNG giờ</span>` : ''}</td>
+      <td>${tuGio
+        ? `<span class="tugio" data-v="${r.qty_exact}"
+                 title="${r.department ? 'giờ công bên ' + esc(r.department) : 'tổng giờ công tháng này'}"
+                 >${so(r.qty)}</span>`
+        : `<input class="o num" data-f="qty" inputmode="decimal"
+                  value="${r.qty || ''}" placeholder="0">`}</td>
+      <td><input class="o num" data-f="rate" inputmode="decimal"
+                 value="${r.rate || ''}" placeholder="0"></td>
+      <td class="num tien" data-tien>${r.amount ? so(r.amount) : ''}</td>
+      <td><input class="o" data-f="note" value="${esc(r.note || '')}"
+                 placeholder="—"></td>
+      <td><button class="xoa" data-act="payDel" data-id="${r.id}"
+             data-label="${esc(r.label)}" title="Xoá dòng">×</button></td>
+    </tr>`;
+  }).join('');
+
+  return `<div class="wrap wide">
+    <div class="row" style="margin-bottom:12px">
+      <div class="grow"><h2>Bảng lương</h2></div>
+      <input type="month" id="month" value="${esc(d.month)}" class="thangchon">
+    </div>
+
+    <div class="chips">
+      ${dsNhanVien.map(e => `<button class="chip${e.id===d.employee.id?' on':''}"
+         data-act="pickEmp" data-id="${e.id}">${esc(e.name)}</button>`).join('')}
+    </div>
+
+    ${d.split ? `<div class="chips">
+      ${d.tabs.map(t => `<button class="chip${t.id === d.department_id ? ' on' : ''}${
+          t.total ? ' dem' : ''}" data-act="payBp" data-id="${t.id}"
+         >${esc(t.name)}${t.total ? `<i>${so(t.total)}</i>` : ''}</button>`).join('')}
+    </div>` : ''}
+
+    <div class="card hscard">
+      <div class="grow"><b>${esc(d.employee.name)}</b>
+        ${d.split ? `<div class="dim">Bảng lương <b>${esc(d.department)}</b>${
+            d.tab_hours !== null ? ` · ${so(d.tab_hours)} giờ bên này` : ''}</div>`
+          : `<div class="dim">Giờ công tháng này: <b>${so(d.hours)}</b> giờ</div>`}</div>
+      <button class="btn" data-act="sharePay" style="width:auto;padding:10px 16px">
+        Gửi bảng${d.split ? ' này' : ' lương'}</button>
+    </div>
+
+    <div class="tblwrap">
+      <table class="luong" id="bangLuong">
+        <thead><tr>
+          <th class="khoancol">Khoản</th><th class="num">Giá trị</th><th class="num">Hệ số</th>
+          <th class="num">Thành tiền</th><th>Ghi chú</th><th></th>
+        </tr></thead>
+        <tbody>${hang}</tbody>
+        <tfoot><tr>
+          <th colspan="3">Tổng lương</th>
+          <td class="num tong" id="tongLuong">${so(d.total)}</td><td colspan="2"></td>
+        </tr></tfoot>
+      </table>
+    </div>
+
+    <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+      <button class="btn" data-act="payAdd" data-source="manual">+ Thêm dòng</button>
+      ${d.split
+        ? `<button class="btn" data-act="payAdd" data-source="hours">+ Dòng theo giờ</button>`
+        : `<span class="row" style="gap:6px">
+             <button class="btn" data-act="payAdd" data-source="hours">+ Dòng theo giờ</button>
+             <select id="bpMoi" class="bpchon">
+               ${(d.departments || []).map(b => `<option value="${b.id}">${esc(b.name)} — ${so(b.hours)} giờ</option>`).join('')}
+             </select>
+           </span>`}
+      ${d.can_copy ? `<button class="btn" data-act="payCopy">Chép từ tháng trước</button>` : ''}
+    </div>
+    <p class="dim" style="margin-top:10px">
+      Gõ thẳng vào ô rồi bấm ra ngoài là lưu.
+      ${d.split
+        ? `Mọi dòng thêm ở đây đều thuộc bảng <b>${esc(d.department)}</b> — thưởng
+           của bên nào thì nằm trong bảng bên đó. Nút <b>Gửi bảng này</b> xuất
+           đúng một tấm ảnh cho riêng bảng đang mở.`
+        : 'Dòng theo giờ tự lấy số giờ của đúng bên đã chọn, chỉ cần điền hệ số.'}</p>
+    ${d.unassigned_hours && d.department_id !== -1
+      ? `<p class="dim" style="color:var(--warn);margin-top:6px">
+      Còn ${so(d.unassigned_hours)} giờ chưa ghi bộ phận${d.split ? ' — nằm ở bảng riêng của nó' : ''}.
+      Muốn dồn vào đúng bên thì vào Bảng công của người này, bấm ✎ ở dòng ngày
+      để điền bộ phận cho những ca đó.</p>` : ''}
+
+    <button class="btn ghost" data-act="csvPay" style="margin-top:12px">Tải file CSV</button>
+  </div>`;
+},
+
+/* ---------------- nhân viên đăng ký ca rảnh ---------------- */
+
+/* Lưới 7 ngày × các ca. Tick vào buổi mình rảnh, không có nút Lưu riêng —
+   tick tới đâu ghi tới đó, vì nhân viên hay tick xong là thoát luôn. */
+availability(d, bpXem){
+  const daChon = new Set(d.chosen);
+  const dsBp   = d.departments || [];   /* rỗng = người này chỉ làm một bên */
+
+  /* MỘT bảng cho MỘT bộ phận, chuyển bên bằng dãy nút ở trên.
+
+     Trước đây nhồi cả ba bên vào cùng một dòng: sáu nút một hàng, tên bên
+     lặp lại mười bốn lần, và muốn biết "tuần này mình nhận gym mấy buổi"
+     thì phải dò từng dòng. Tách ra thì mỗi lần chỉ trả lời một câu hỏi,
+     và cái bảng quay về đúng dạng gọn như hồi chưa có bộ phận. */
+  const bp = dsBp.length
+    ? (dsBp.find(p => p.id === bpXem) || dsBp[0])
+    : {id: 0, name: ''};
+
+  /* Đếm riêng từng bên, hiện ngay trên nút chuyển — không thì phải bấm qua
+     từng bên mới biết bên nào mình còn chưa đăng ký buổi nào. */
+  const demBen = id => d.chosen.filter(k => k.endsWith('|' + id)).length;
+
+  const chuyenBen = dsBp.length > 1 ? `
+    <div class="chips">
+      ${dsBp.map(p => {
+        const n = demBen(p.id);
+        return `<button class="chip${p.id === bp.id ? ' on' : ''}${n ? ' dem' : ''}"
+           data-act="availBp" data-id="${p.id}" data-bp="${p.id}"
+           >${esc(p.name)}${n ? `<i>${n}</i>` : ''}</button>`;
+      }).join('')}
+    </div>` : '';
+
+  const dong = ngay => d.shifts.map(s => {
+    const key = ngay.date + '|' + s.id + '|' + bp.id;
+    const xep = d.assigned[ngay.date + '|' + s.id];
+    /* Đã được xếp buổi này rồi thì không nhận thêm bên nào được nữa, nên ô
+       này khoá ở mọi bên — kèm tên bên đã xếp, khỏi phải đi hỏi. */
+    if (xep) return `<span class="slot done">${esc(s.name)}<small>${esc(xep)}</small></span>`;
+    return `<button class="slot${daChon.has(key) ? ' on' : ''}" data-act="avail"
+                    data-key="${key}"${d.locked ? ' disabled' : ''}>${esc(s.name)}</button>`;
+  }).join('');
+
+  return `<div class="wrap">
+    <div class="row" style="margin-bottom:4px">
+      <div class="grow"><h2>Ca rảnh</h2></div>
+      <button class="badge" data-act="week" data-d="-7">‹</button>
+      <button class="badge" data-act="week" data-d="7">›</button>
+    </div>
+    <p class="dim" style="margin:0 0 14px">
+      Tuần ${esc(d.days[0].short)} – ${esc(d.days[6].short)}
+      ${d.locked ? ' · <span style="color:var(--warn)">đã chốt lịch</span>' : ''}</p>
+
+    ${chuyenBen}
+
+    ${d.locked ? `<div class="card" style="padding:12px">
+      <b>Tuần này đã chốt</b>
+      <div class="dim">Lịch bên dưới là ca của bạn. Cần đổi thì nhắn quản lý.</div>
+    </div>` : `<p class="dim" style="margin:-4px 0 12px">
+      ${dsBp.length > 1
+        ? `Đang đăng ký cho <b>${esc(bp.name)}</b> — bấm vào buổi bạn nhận trực bên này.
+           Buổi nào nhận cả bên khác thì bấm sang bên đó chọn tiếp.`
+        : 'Bấm vào buổi bạn rảnh.'}
+      Xong hết thì bấm <b>Xác nhận</b> ở cuối trang.</p>`}
+
+    <!-- Cả tuần xếp ngang: bảy cột, mỗi cột một ngày, ca xếp dọc trong cột
+         — nhìn một lượt là thấy cả tuần mình nhận buổi nào. -->
+    <div class="tuan">
+      ${d.days.map(ngay => `
+        <div class="tngay${ngay.today ? ' nay' : ''}">
+          <div class="tdau"><b>${esc(ngay.label.replace('Thứ ', 'T').replace('Chủ nhật', 'CN'))}</b>
+            <span>${esc(ngay.short)}</span></div>
+          <div class="tca">${dong(ngay)}</div>
+        </div>`).join('')}
+    </div>
+
+    ${d.locked ? '' : `
+      <div class="xacnhan" id="xacnhan">
+        <div class="row" style="margin-bottom:10px">
+          <div class="grow">
+            <b id="soBuoi">${demBuoi(d.chosen)} buổi đã chọn</b>
+            <div class="dim" id="tinhTrang">${
+              d.submitted_at
+                ? '✓ Đã gửi lúc ' + new Date(d.submitted_at * 1000)
+                    .toLocaleString('vi-VN', {hour:'2-digit', minute:'2-digit',
+                                              day:'2-digit', month:'2-digit'})
+                : 'Chưa gửi cho quản lý'}</div>
+          </div>
+        </div>
+        <button class="btn pri" data-act="submitAvail" id="btnXacNhan">
+          ${d.submitted_at ? 'Gửi lại' : 'Xác nhận đăng ký'}</button>
+        <p class="dim" style="margin:10px 0 0">
+          ${dsBp.length > 1
+            ? 'Một lần bấm gửi hết cả ba bên, không phải gửi từng bên. '
+            : ''}Sửa lại sau khi gửi thì nhớ bấm Gửi lại, không thì quản lý vẫn thấy bản cũ.</p>
+      </div>`}
+  </div>`;
+},
+
+/* Ai đã gửi đăng ký, ai còn im lặng. Đặt ngay đầu màn hình xếp ca vì đây
+   là việc phải làm TRƯỚC khi xếp — xếp xong mới phát hiện thiếu đăng ký
+   thì phải làm lại từ đầu. */
+dangKyStatus(rows){
+  if (!rows || !rows.length) return '';
+  const chuaGui = rows.filter(r => !r.submitted_at);
+  if (!chuaGui.length) return `<div class="card" style="padding:11px 14px">
+    <span style="color:var(--ok)">✓</span> Cả ${rows.length} người đã gửi đăng ký ca.
+  </div>`;
+
+  return `<div class="card" style="padding:11px 14px;border-color:var(--warn)">
+    <b>${chuaGui.length}/${rows.length} người chưa gửi đăng ký</b>
+    <div class="slots" style="margin-top:7px">
+      ${chuaGui.map(r => `<span class="slot${r.buoi ? '' : ' trong'}">${esc(r.name)}${
+         r.buoi ? ` <em>${r.buoi} buổi, chưa bấm gửi</em>` : ''}</span>`).join('')}
+    </div>
+  </div>`;
+},
+
+scheduleGrid(d, ngayXem){
+  const tenCa = {}; d.shifts.forEach(s => tenCa[s.id] = s.name);
+
+  const bang = p => {
+    const hang = d.shifts.map(s => {
+      const o = d.days.map(n => {
+        const slot = d.slots.find(x => x.date === n.date
+                                    && x.shift_id === s.id
+                                    && x.department_id === p.id) || {assigned:[], min_staff:1, available:[]};
+        const du    = slot.assigned.length >= slot.min_staff;
+        const ketNguoi = !du && slot.available.length === 0;
+
+        return `<td class="${du ? '' : (ketNguoi ? 'ket' : 'thieu')}${n.date===ngayXem?' xem':''}">
+          <button class="o" data-act="day" data-date="${n.date}">
+            ${slot.assigned.length
+              ? slot.assigned.map(a => `<span>${esc(a.name)}</span>`).join('')
+              : `<i>${ketNguoi ? 'kẹt' : '—'}</i>`}
+          </button></td>`;
+      }).join('');
+      return `<tr><th>${esc(s.name)}</th>${o}</tr>`;
+    }).join('');
+
+    return `<div class="card" style="padding:12px 0 4px">
+      <h3 style="padding:0 14px">${esc(p.name)}</h3>
+      <div class="tblwrap"><table class="tkb">
+        <thead><tr><th></th>
+          ${d.days.map(n => `<th class="${n.today?'homnay':''}">
+             ${esc(n.label.replace('Thứ ','T').replace('Chủ nhật','CN'))}
+             <i>${esc(n.short)}</i></th>`).join('')}
+        </tr></thead>
+        <tbody>${hang}</tbody>
+      </table></div>
+    </div>`;
+  };
+
+  return d.departments.map(bang).join('');
+},
+
+schedule(d, ngayXem){
+  const tenCa = {}; d.shifts.forEach(s => tenCa[s.id] = s.name);
+
+  /* Đếm chỗ thủng của cả tuần, hiện ngay trên đầu: đây là câu hỏi duy nhất
+     quản lý cần trả lời khi mở màn hình này. */
+  const thieu = d.slots.filter(s => s.assigned.length < s.min_staff);
+  const ketNguoi = thieu.filter(s => s.available.length === 0);
+
+  const chip = d.days.map(n => {
+    const t = d.slots.filter(s => s.date === n.date && s.assigned.length < s.min_staff).length;
+    return `<button class="chip${n.date===ngayXem?' on':''}${t?' thieu':''}"
+             data-act="day" data-date="${n.date}">
+       ${esc(n.label.replace('Thứ ','T').replace('Chủ nhật','CN'))}
+       ${t ? `<i>${t}</i>` : ''}</button>`;
+  }).join('');
+
+  /* Gom theo BỘ PHẬN rồi mới tới ca. Trước đây xếp theo ca nên nó ra
+     gym-sáng, đóng-hàng-sáng, barber-sáng, rồi lại gym-chiều — mắt phải
+     nhảy qua nhảy lại để trả lời "gym hôm nay đủ người chưa". */
+  const oTrongNgay = d.slots.filter(s => s.date === ngayXem);
+  const theoBp = d.departments.map(p => ({
+    bp: p,
+    slots: oTrongNgay.filter(s => s.department_id === p.id)
+                     .sort((a, b) => a.shift_id - b.shift_id)
+  })).filter(g => g.slots.length);
+
+  const oMotCa = s => {
+    const du = s.assigned.length >= s.min_staff;
+    const ten = s.assigned.map(a =>
+      `<button class="who" data-act="unassign" data-date="${s.date}"
+        data-s="${s.shift_id}" data-p="${s.department_id}" data-e="${a.id}"
+        >${esc(a.name)} <em>×</em></button>`).join('');
+
+    const conRanh = s.available.filter(a => !s.assigned.some(x => x.id === a.id));
+
+    return `<div class="oca">
+      <div class="row" style="margin-bottom:8px">
+        <div class="grow"><b>Ca ${esc(tenCa[s.shift_id]).toLowerCase()}</b></div>
+        <span class="badge ${du ? 'on' : (s.available.length ? 'warn' : 'bad')}">
+          ${s.assigned.length}/${s.min_staff}</span>
+      </div>
+      <div class="slots">${ten || '<span class="dim">chưa ai</span>'}</div>
+      ${conRanh.length ? `<div class="slots" style="margin-top:8px">
+        ${conRanh.map(a => `<button class="slot add" data-act="assign"
+           data-date="${s.date}" data-s="${s.shift_id}" data-p="${s.department_id}"
+           data-e="${a.id}">+ ${esc(a.name)}</button>`).join('')}
+      </div>` : (du ? '' : `<div class="dim" style="margin-top:8px;color:var(--bad)">
+        Không ai đăng ký rảnh ca này.</div>`)}
+    </div>`;
+  };
+
+  const oCuaNgay = theoBp.map(g => {
+    const thieuBp = g.slots.filter(s => s.assigned.length < s.min_staff).length;
+    return `<div class="card grp bpngay">
+      <div class="row grphead">
+        <span class="dot" style="background:${esc(g.bp.color || 'var(--tx3)')}"></span>
+        <div class="grow"><b>${esc(g.bp.name)}</b></div>
+        ${thieuBp ? `<span class="badge warn">thiếu ${thieuBp} ca</span>`
+                  : '<span class="badge on">đủ người</span>'}
+      </div>
+      <div class="ocas">${g.slots.map(oMotCa).join('')}</div>
+    </div>`;
+  }).join('');
+
+  return `<div class="wrap wide">
+    <div class="row" style="margin-bottom:4px">
+      <div class="grow"><h2>Xếp ca</h2></div>
+      <button class="badge" data-act="week" data-d="-7">‹</button>
+      <button class="badge" data-act="week" data-d="7">›</button>
+    </div>
+    <p class="dim" style="margin:0 0 12px">
+      Tuần ${esc(d.days[0].short)} – ${esc(d.days[6].short)}
+      ${d.published ? ' · <span style="color:var(--ok)">đã chốt</span>' : ' · nháp'}</p>
+
+    <div class="stats">
+      <div class="stat"><div class="n"${thieu.length?' style="color:var(--warn)"':''}>${thieu.length}</div>
+        <div class="l">Ô còn thiếu người</div></div>
+      <div class="stat"><div class="n"${ketNguoi.length?' style="color:var(--bad)"':''}>${ketNguoi.length}</div>
+        <div class="l">Không ai rảnh</div></div>
+    </div>
+
+    ${Views.dangKyStatus(d.submits)}
+
+    ${thieu.length && !d.published
+      ? `<button class="btn" data-act="auto" style="margin-bottom:12px">
+           Máy xếp giúp những ô còn trống</button>`
+      : ''}
+
+    ${Views.scheduleGrid(d, ngayXem)}
+
+    <h3 style="margin:20px 0 8px;font-size:15px">Sửa từng ngày</h3>
+    <div class="chips">${chip}</div>
+    ${oCuaNgay}
+
+    <button class="btn ${d.published ? '' : 'pri'}" data-act="${d.published ? 'unpublish' : 'publish'}"
+            style="margin-top:6px">
+      ${d.published ? 'Mở lại để sửa' : 'Chốt lịch tuần này'}</button>
+    <p class="dim" style="margin-top:10px">
+      ${d.published
+        ? 'Đã chốt: nhân viên xem được ca của mình và không sửa đăng ký rảnh nữa.'
+        : 'Chốt xong nhân viên mới thấy ca của mình.'}</p>
+  </div>`;
+},
+
+/* ---------------- trang gom các mục ít dùng ---------------- */
+more(){
+  const muc = API.isManager() ? [
+    ['home',      '⏱', 'Chấm công của tôi'],
+    ['revenue',   '📈', 'Doanh thu & chốt ca'],
+    ['closeDay',  '🗂', 'Lịch sử chốt ca theo ngày'],
+    ['debts',     '📒', 'Công nợ khách'],
+    ['cards',     '🎓', 'Duyệt thẻ HSSV'],
+    ['goods',     '🥤', 'Hàng hoá & tồn kho'],
+    ['packs',     '🎫', 'Gói tập & dịch vụ'],
+    ['me',        '📋', 'Công của tôi'],
+    ['timesheet', '📊', 'Bảng công cả quán'],
+    ['payroll',   '💰', 'Bảng lương'],
+    ['staff',     '👤', 'Nhân viên'],
+    ['depts',     '🏷', 'Bộ phận'],
+    ['settings',  '⚙︎', 'Cài đặt'],
+  ] : [];
+  /* Máy quầy không có mật khẩu để đổi — chỉ chủ biết mật khẩu của nó. */
+  const quay = API.user.role === 'counter';
+  if (!quay) muc.push(['doiMatKhau', '🔑', 'Đổi mật khẩu']);
+
+  return `<div class="wrap">
+    <h2>Thêm</h2>
+    <p class="dim" style="margin:2px 0 14px">${esc(API.user.name)}</p>
+    <div class="list">
+      ${muc.map(m => `<button class="item" style="width:100%;text-align:left"
+          data-act="tab" data-id="${m[0]}">
+          <span style="font-size:19px;width:26px;flex:none">${m[1]}</span>
+          <span class="grow"><b>${m[2]}</b></span>
+          <span class="dim">›</span>
+        </button>`).join('')}
+    </div>
+    ${quay ? `<p class="dim" style="margin:14px 0 8px">Máy tính ở quầy giữ đăng nhập mãi, không cần đăng nhập lại mỗi ngày.
+        Nhân viên không có mật khẩu của tài khoản này — đăng xuất rồi thì phải nhờ chủ đăng nhập lại.</p>
+      <button class="btn ghost" data-act="logoutQuay">Đăng xuất máy quầy</button>`
+    : `<button class="btn ghost" data-act="logout" style="margin-top:14px">Đăng xuất</button>`}
+  </div>`;
+},
+
+/* ---------------- màn hình mã ở quầy ---------------- */
+/* mayCoDinh = chiếc máy cắm ở quầy, vào bằng khoá riêng chứ không đăng nhập.
+   Máy đó không có chỗ nào để quay về, nên bỏ luôn nút Đóng — bấm nhầm một
+   cái là cả quán không chấm công được cho tới khi có người tới mở lại. */
+kiosk(mayCoDinh){
+  return `<div class="kiosk">
+    <div class="muted">Mã chấm công</div>
+    <div class="code" id="kioskCode">——————</div>
+    <div class="bar"><i id="kioskBar" style="width:100%"></i></div>
+    <div class="dim">Mã tự đổi 30 giây một lần</div>
+    ${mayCoDinh ? '' : `<button class="btn ghost" data-act="back"
+       style="max-width:220px;margin-top:20px">Đóng</button>`}
+  </div>`;
+}
+
+};

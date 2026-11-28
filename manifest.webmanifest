@@ -1,0 +1,10 @@
+{
+  "name": "Vĩnh Tường Gym",
+  "short_name": "VT Gym",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#0e1014",
+  "theme_color": "#0e1014",
+  "lang": "vi",
+  "icons": [{"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}]
+}

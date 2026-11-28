@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1014" id="tc">
+<meta name="description" content="Vĩnh Tường Gym — hội viên, quầy bán, chấm công và xếp ca.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="VT Gym">
+<title>Vĩnh Tường Gym</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<!-- Đặt chủ đề trước khi vẽ, tránh loé sáng/tối một nhịp khi mở app -->
+<script>try{var t=localStorage.getItem('shifthub.theme');if(t){document.documentElement.dataset.theme=t;
+document.getElementById('tc').content=t==='light'?'#f4f6fa':'#0e1014';}}catch(e){}</script>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<div id="view"></div>
+<nav class="tabs" id="tabs" hidden></nav>
+<div id="toast" class="toast" hidden></div>
+
+<script src="js/api.js"></script>
+<script src="js/anh.js"></script>
+<script src="js/views.js"></script>
+<script src="js/app.js"></script>
+<script src="js/gym.js"></script>
+</body>
+</html>

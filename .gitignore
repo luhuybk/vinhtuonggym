@@ -1,0 +1,5 @@
+api/config.php
+api/data/
+dist/
+.DS_Store
+dev.php

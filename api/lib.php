@@ -1,0 +1,723 @@
+<?php
+/* ============================================================
+   lib.php — phần dùng chung giữa index.php (app gọi vào) và
+   cron.php (máy chủ tự chạy: đóng ca bị bỏ quên, nhắc ca qua Telegram).
+
+   Nguyên tắc xuyên suốt file này: MỌI mốc thời gian đều do server sinh
+   bằng time(). Không có chỗ nào nhận giờ từ máy người dùng gửi lên, vì
+   đổi giờ hệ thống trên điện thoại là chuyện năm giây.
+   ============================================================ */
+declare(strict_types=1);
+
+/* Báo lỗi rồi dừng. index.php có out() riêng để trả JSON; cron.php
+   không có, thì trả chữ thường cho người đọc bằng mắt. */
+function shFail(string $msg, int $code = 500) {
+  if (function_exists('out')) out(['ok' => false, 'error' => $msg], $code);
+  http_response_code($code);
+  header('Content-Type: text/plain; charset=utf-8');
+  echo $msg;
+  exit;
+}
+
+/* ---------------- cấu hình ---------------- */
+
+if (!is_file(__DIR__ . '/config.php'))
+  shFail('Chưa có api/config.php — chép config.example.php thành config.php rồi dán mã PIN chủ vào.', 503);
+require __DIR__ . '/config.php';
+
+if (!defined('SH_OWNER_PHONE') || SH_OWNER_PHONE === '')
+  shFail('Chưa đặt SH_OWNER_PHONE trong api/config.php.', 503);
+if (!defined('SH_OWNER_PIN') || SH_OWNER_PIN === '' || str_contains(SH_OWNER_PIN, 'DAN_MA_VAO_DAY'))
+  shFail('Chưa đặt PIN chủ trong api/config.php. Chạy "node tools/hash-pin.js" để tạo mã rồi dán vào.', 503);
+
+/* Hosting thường chạy giờ UTC. Lệch 7 tiếng thì ca đêm sẽ bị tính sang
+   ngày hôm sau và báo cáo tháng sai bét, nên chốt múi giờ ngay từ đây. */
+if (!defined('SH_TZ')) define('SH_TZ', 'Asia/Ho_Chi_Minh');
+date_default_timezone_set(SH_TZ);
+
+/* Cửa sổ đổi mã, tính bằng giây. 30 đủ ngắn để chụp màn hình gửi cho nhau
+   là hết hạn, đủ dài để người lớn tuổi gõ kịp 6 số. */
+if (!defined('SH_CODE_PERIOD')) define('SH_CODE_PERIOD', 30);
+
+/* Ca mở quá số giờ này mà chưa chấm ra thì coi như quên, cron tự đóng
+   và gắn cờ cho quản lý xử lý — thay vì để treo mãi làm hỏng báo cáo. */
+if (!defined('SH_MAX_SHIFT_HOURS')) define('SH_MAX_SHIFT_HOURS', 14);
+
+$DB_FILE = defined('SH_DB_FILE') ? SH_DB_FILE : __DIR__ . '/data/shifthub.sqlite';
+
+/* ---------------- kết nối ---------------- */
+
+function db(): PDO {
+  static $pdo = null;
+  if ($pdo) return $pdo;
+  global $DB_FILE;
+
+  if (!in_array('sqlite', PDO::getAvailableDrivers(), true))
+    shFail('Hosting này không bật pdo_sqlite. Xem phần "Nếu hosting không có SQLite" trong README.', 503);
+
+  $dir = dirname($DB_FILE);
+  if (!is_dir($dir)) @mkdir($dir, 0700, true);
+  /* Chặn tải file cơ sở dữ liệu qua trình duyệt, phòng khi thư mục này
+     lỡ nằm trong public_html. Trong đó có giờ công và ảnh của nhân viên. */
+  if (is_dir($dir) && !is_file($dir . '/.htaccess'))
+    @file_put_contents($dir . '/.htaccess', "Require all denied\nOrder allow,deny\nDeny from all\n");
+
+  try {
+    $pdo = new PDO('sqlite:' . $DB_FILE, null, null, [
+      PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+      PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    ]);
+  } catch (Throwable $e) {
+    shFail('Không mở được cơ sở dữ liệu: ' . $e->getMessage(), 503);
+  }
+
+  $pdo->exec('PRAGMA foreign_keys = ON');
+  $pdo->exec('PRAGMA busy_timeout = 5000');
+  shMigrate($pdo);
+  return $pdo;
+}
+
+/* Tạo bảng nếu chưa có. Chạy mỗi lần gọi API nhưng schema.sql toàn
+   "IF NOT EXISTS" nên lần thứ hai trở đi gần như không tốn gì. */
+function shMigrate(PDO $pdo): void {
+  $sql = @file_get_contents(__DIR__ . '/schema.sql');
+  if ($sql === false) shFail('Thiếu file api/schema.sql.', 500);
+
+  /* Bảng availability đổi khoá duy nhất (thêm bộ phận vào). SQLite không
+     sửa được ràng buộc UNIQUE tại chỗ — phải dựng bảng mới rồi chuyển dữ
+     liệu. Đổi tên bảng cũ TRƯỚC khi chạy schema.sql, để chính schema.sql
+     dựng bảng mới, khỏi phải chép lại câu CREATE ở hai chỗ rồi có ngày
+     sửa một chỗ quên chỗ kia. */
+  $canChuyen = false;
+  $co = $pdo->query("SELECT name FROM sqlite_master WHERE type='table' AND name='availability'")
+            ->fetchColumn();
+  if ($co) {
+    $coCot = false;
+    foreach ($pdo->query('PRAGMA table_info(availability)')->fetchAll() as $c)
+      if ($c['name'] === 'department_id') $coCot = true;
+    if (!$coCot) {
+      $pdo->exec('DROP TABLE IF EXISTS availability_cu');
+      $pdo->exec('ALTER TABLE availability RENAME TO availability_cu');
+      $canChuyen = true;
+    }
+  }
+
+  $pdo->exec($sql);
+
+  if ($canChuyen) {
+    /* Đăng ký cũ chưa nói bộ phận nào, nên chuyển thành 0 = bên nào cũng
+       được. Đó đúng là ý nghĩa nó vẫn mang từ trước tới giờ. */
+    $pdo->exec('INSERT INTO availability
+                  (id, employee_id, work_date, shift_id, department_id, note, created_at)
+                SELECT id, employee_id, work_date, shift_id, 0, note, created_at
+                  FROM availability_cu');
+    $pdo->exec('DROP TABLE availability_cu');
+  }
+
+  /* "CREATE TABLE IF NOT EXISTS" chỉ dựng bảng còn thiếu, nó không đụng tới
+     bảng đã có. Nên cột thêm về sau phải tự vá vào đây, không thì máy đang
+     chạy nâng cấp xong là hỏng — bảng cũ thiếu cột mới. */
+  shAddColumn($pdo, 'employees', 'rate', 'REAL NOT NULL DEFAULT 0');
+  shAddColumn($pdo, 'payroll_items', 'note', "TEXT NOT NULL DEFAULT ''");
+  /* 0 = dòng tính trên TỔNG giờ cả tháng, không thuộc bộ phận nào. Đúng
+     bằng cách các bảng lương cũ vẫn tính, nên bảng cũ không đổi số. */
+  shAddColumn($pdo, 'payroll_items', 'department_id', 'INTEGER NOT NULL DEFAULT 0');
+
+  /* Gym, đợt 2: dịch vụ cộng thêm, khách lưu ý, giao ca có đếm hàng. */
+  shAddColumn($pdo, 'packages',     'kind',        "TEXT NOT NULL DEFAULT 'goi'");
+  shAddColumn($pdo, 'packages',     'days_text',   "TEXT NOT NULL DEFAULT ''");
+  shAddColumn($pdo, 'memberships',  'kind',        "TEXT NOT NULL DEFAULT 'goi'");
+  shAddColumn($pdo, 'memberships',  'hold_from',   "TEXT NOT NULL DEFAULT ''");
+  shAddColumn($pdo, 'memberships',  'hold_to',     "TEXT NOT NULL DEFAULT ''");
+  shAddColumn($pdo, 'members',      'no_fp',       'INTEGER NOT NULL DEFAULT 0');
+  shAddColumn($pdo, 'members',      'hold_from',   "TEXT NOT NULL DEFAULT ''");
+  shAddColumn($pdo, 'members',      'hold_to',     "TEXT NOT NULL DEFAULT ''");
+  shAddColumn($pdo, 'products',     'sell',        'INTEGER NOT NULL DEFAULT 1');
+  shAddColumn($pdo, 'products',     'count_shift', 'INTEGER NOT NULL DEFAULT 1');
+  shAddColumn($pdo, 'shift_closes', 'open_adjust', 'INTEGER NOT NULL DEFAULT 0');
+  /* Đợt 3: mục lớn cho gói tập. */
+  shAddColumn($pdo, 'packages',     'grp',         "TEXT NOT NULL DEFAULT ''");
+  shAddColumn($pdo, 'shift_closes', 'float_cash',  'INTEGER NOT NULL DEFAULT 0');
+  shAddColumn($pdo, 'shift_closes', 'mid',         'INTEGER NOT NULL DEFAULT 0');
+  shAddColumn($pdo, 'shift_closes', 'rut',         'INTEGER NOT NULL DEFAULT 0');
+  /* Đợt 4: công nợ khách quen, thẻ HSSV. */
+  shAddColumn($pdo, 'members',      'debt_ok',       'INTEGER NOT NULL DEFAULT 0');
+  shAddColumn($pdo, 'members',      'debt_limit',    'INTEGER NOT NULL DEFAULT 0');   // 0 = không giới hạn
+  shAddColumn($pdo, 'members',      'student',       "TEXT NOT NULL DEFAULT ''");    // '' | pending | ok | rejected
+  shAddColumn($pdo, 'members',      'student_until', "TEXT NOT NULL DEFAULT ''");
+  shAddColumn($pdo, 'members',      'student_note',  "TEXT NOT NULL DEFAULT ''");
+  shAddColumn($pdo, 'sales',        'member_id',     'INTEGER');
+  shAddColumn($pdo, 'member_cards', 'via',           "TEXT NOT NULL DEFAULT 'app'");   // app | zalo
+  shAddColumn($pdo, 'shift_closes', 'debt_cash',     'INTEGER NOT NULL DEFAULT 0');
+  shAddColumn($pdo, 'shift_closes', 'debt_transfer', 'INTEGER NOT NULL DEFAULT 0');
+  shAddColumn($pdo, 'shift_closes', 'debt_sale',     'INTEGER NOT NULL DEFAULT 0');
+
+  /* Số điện thoại lưu từ trước có thể còn ở dạng 84xxxxxxxxx. Từ nay chỗ
+     đăng nhập đổi +84 về 0, nên số cũ phải đổi theo — không thì đúng người
+     đó gõ số của mình vẫn không tra ra, và máy chỉ báo "không có tài khoản".
+     Trùng số thì bỏ qua, thà để nguyên còn hơn làm hỏng một dòng. */
+  foreach ($pdo->query('SELECT id, phone FROM employees')->fetchAll() as $e) {
+    $moi = shPhone((string)$e['phone']);
+    if ($moi === $e['phone'] || $moi === '') continue;
+    $st = $pdo->prepare('SELECT id FROM employees WHERE phone = ? AND id <> ?');
+    $st->execute([$moi, (int)$e['id']]);
+    if ($st->fetch()) continue;
+    $pdo->prepare('UPDATE employees SET phone = ? WHERE id = ?')->execute([$moi, (int)$e['id']]);
+  }
+
+  shSeedGym($pdo);
+
+  /* Lần đầu chạy: dựng sẵn tài khoản chủ, hai ca và vài bộ phận mẫu,
+     để mở app lên là đăng nhập được ngay chứ không gặp màn hình trống. */
+  $n = (int)$pdo->query('SELECT COUNT(*) FROM employees')->fetchColumn();
+  if ($n === 0) {
+    $now = time();
+    $pdo->prepare('INSERT INTO employees (name, phone, pin_hash, role, active, created_at)
+                   VALUES (?,?,?,?,1,?)')
+        ->execute(['Chủ quán', SH_OWNER_PHONE, SH_OWNER_PIN, 'owner', $now]);
+
+    $ins = $pdo->prepare('INSERT OR IGNORE INTO departments (name, color, sort) VALUES (?,?,?)');
+    /* Máy mới chỉ dựng một bộ phận. App giờ là của riêng phòng gym — cần
+       thêm (lễ tân, PT…) thì thêm ở mục Bộ phận. Có một bộ phận thì mọi
+       chỗ hỏi "bên nào?" tự ẩn đi. */
+    foreach ([['Gym','#22c55e',1]] as $d)
+      $ins->execute($d);
+
+    $ins = $pdo->prepare('INSERT INTO shifts (name, start_time, end_time, sort) VALUES (?,?,?,?)');
+    $ins->execute(['Sáng',  '05:00', '11:30', 1]);
+    $ins->execute(['Chiều', '14:00', '21:30', 2]);
+  }
+
+  shSeedGym3($pdo);
+}
+
+/* Đợt 3, một lần:
+   - giờ ca của phòng gym: sáng 5:00–11:30, chiều 14:00–21:30 (chỉ đổi khi
+     còn là giờ mẫu cũ 8–14 / 14–22, chủ đã sửa tay thì để yên);
+   - chia gói tập vào hai mục "Khách thường" / "Học sinh sinh viên";
+   - dựng mục lớn cho hàng hoá từ các nhóm đang có. */
+function shSeedGym3(PDO $pdo): void {
+  $st = $pdo->query("SELECT value FROM settings WHERE key = 'seed_gym3'");
+  if ($st->fetchColumn()) return;
+  $pdo->exec("UPDATE shifts SET start_time = '05:00', end_time = '11:30'
+               WHERE name = 'Sáng' AND start_time = '08:00' AND end_time = '14:00'");
+  $pdo->exec("UPDATE shifts SET end_time = '21:30'
+               WHERE name = 'Chiều' AND start_time = '14:00' AND end_time = '22:00'");
+
+  $ins = $pdo->prepare('INSERT OR IGNORE INTO catalog_groups (kind, name, sort) VALUES (?,?,?)');
+  $ins->execute(['goi', 'Khách thường', 1]);
+  $ins->execute(['goi', 'Học sinh sinh viên', 2]);
+  foreach ($pdo->query("SELECT id, name FROM packages WHERE kind = 'goi' AND grp = ''")->fetchAll() as $g) {
+    $hs = preg_match('/hssv|sinh vi[eê]n|h[oọ]c sinh/iu', (string)$g['name']);
+    $pdo->prepare('UPDATE packages SET grp = ? WHERE id = ?')
+        ->execute([$hs ? 'Học sinh sinh viên' : 'Khách thường', (int)$g['id']]);
+  }
+
+  $thuTu = ['Nước' => 1, 'Thực phẩm bổ sung' => 2, 'Phụ kiện' => 3, 'Đồ dùng' => 4, 'Khác' => 9];
+  $n = 10;
+  foreach ($pdo->query('SELECT DISTINCT category FROM products')->fetchAll() as $r)
+    $ins->execute(['sp', $r['category'], $thuTu[$r['category']] ?? $n++]);
+
+  $pdo->exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('seed_gym3', '1')");
+}
+
+/* Gói tập mẫu, dựng đúng MỘT lần (đánh dấu trong settings). Kiểm "bảng
+   rỗng" thì chủ xoá hết gói để làm lại là hôm sau gói mẫu tự mọc lại.
+   Gói nào chưa biết giá thì để 0 — màn Gói tập tô cam cho chủ điền. */
+function shSeedGym(PDO $pdo): void {
+  $st = $pdo->query("SELECT value FROM settings WHERE key = 'seed_gym'");
+  if (!$st->fetchColumn()) {
+    $ins = $pdo->prepare('INSERT INTO packages (name, days, days_text, price, sort) VALUES (?,?,?,?,?)');
+    foreach ([
+      ['Vé ngày',          1, '',            0, 1],
+      ['1 tháng',          31, '',      320000, 2],
+      ['1 tháng · HSSV',   31, '',      265000, 3],
+      ['3 tháng',          99, '31+30+31+7',  0, 4],   // 3 tháng thường tặng 1 tuần
+      ['3 tháng · HSSV',   93, '31+31+31',    0, 5],
+    ] as $g) $ins->execute($g);
+    $pdo->exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('seed_gym', '1')");
+  }
+
+  /* Đợt 2: ba dịch vụ cộng thêm. Và gói "3 tháng" dựng ở đợt 1 là 93 ngày —
+     quán tặng thêm một tuần, nên thành 31+30+31+7. Chỉ sửa khi chủ chưa
+     đụng tới (vẫn 93 ngày, chưa đặt giá), đã sửa tay thì để yên. */
+  $st = $pdo->query("SELECT value FROM settings WHERE key = 'seed_gym2'");
+  if (!$st->fetchColumn()) {
+    $ins = $pdo->prepare('INSERT INTO packages (name, kind, days, price, sort) VALUES (?,?,?,?,?)');
+    $ins->execute(['Bảo lưu',        'baoluu',   30, 0, 101]);
+    $ins->execute(['Cộng dồn',       'congngay',  0, 0, 102]);
+    $ins->execute(['Tặng buổi tập',  'congngay',  7, 0, 103]);
+    $pdo->exec("UPDATE packages SET days = 99, days_text = '31+30+31+7'
+                 WHERE name = '3 tháng' AND days = 93 AND price = 0 AND days_text = ''");
+    $pdo->exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('seed_gym2', '1')");
+  }
+}
+
+/* Thêm một cột nếu bảng chưa có. SQLite không có "ADD COLUMN IF NOT EXISTS"
+   nên phải tự hỏi bảng xem đã có chưa. */
+function shAddColumn(PDO $pdo, string $bang, string $cot, string $kieu): void {
+  $st = $pdo->query("PRAGMA table_info($bang)");
+  foreach ($st->fetchAll() as $c) if ($c['name'] === $cot) return;
+  $pdo->exec("ALTER TABLE $bang ADD COLUMN $cot $kieu");
+}
+
+/* ---------------- mật khẩu ---------------- */
+
+/* Mật khẩu tối thiểu bao nhiêu ký tự. Sáu là mức thấp nhất còn chấp nhận
+   được cho app nội bộ có chặn dò; đừng hạ thêm. */
+if (!defined('SH_MIN_PASSWORD')) define('SH_MIN_PASSWORD', 6);
+
+/* Cùng định dạng với tools/hash-pin.js bên Node, để tạo mã bằng Node mà
+   PHP kiểm được: pbkdf2_sha256$vòng$muối$băm — đúng lối đã dùng ở kol-hub. */
+function shVerifyPin(string $pin, string $stored): bool {
+  $parts = explode('$', $stored);
+  if (count($parts) !== 4 || $parts[0] !== 'pbkdf2_sha256') return false;
+  [, $iter, $salt, $hash] = $parts;
+  $calc = hash_pbkdf2('sha256', $pin, base64_decode($salt), (int)$iter, 32, true);
+  return hash_equals(base64_decode($hash), $calc);
+}
+
+function shMakePin(string $pin): string {
+  $iter = 210000;
+  $salt = random_bytes(16);
+  $hash = hash_pbkdf2('sha256', $pin, $salt, $iter, 32, true);
+  return 'pbkdf2_sha256$' . $iter . '$' . base64_encode($salt) . '$' . base64_encode($hash);
+}
+
+/* Cắt khoảng trắng hai đầu mật khẩu, ở CẢ chỗ đặt lẫn chỗ đăng nhập.
+
+   Bàn phím điện thoại tự chèn một dấu cách sau khi nhận gợi ý từ, và dấu
+   cách đó không nhìn thấy được. Quản lý đặt "matkhau123 ", nhân viên gõ
+   "matkhau123", máy chủ chỉ biết trả lời "sai mật khẩu" — không ai đoán ra
+   lỗi nằm ở đâu. Chỉ cắt hai đầu, bên trong giữ nguyên. */
+function shPass(string $s): string { return trim($s); }
+
+/* Chuẩn hoá số điện thoại. Cũng phải dùng ở cả hai đầu: lưu một kiểu mà gõ
+   một kiểu thì tra không ra người, và câu báo lỗi lại đổ cho mật khẩu. */
+function shPhone(string $s): string {
+  $s = preg_replace('/\D/', '', $s);
+  /* +84 912… và 0912… là cùng một số. Chỉ đổi khi đủ dài, để số nội bộ
+     kiểu "84" hay "8412" không bị hiểu nhầm là mã nước. */
+  if (strncmp($s, '84', 2) === 0 && strlen($s) >= 10) $s = '0' . substr($s, 2);
+  return $s;
+}
+
+/* ---------------- mã chấm công 6 số ---------------- */
+
+/* Bí mật dùng để sinh mã. Sinh ngẫu nhiên lần đầu rồi cất trong CSDL,
+   nên không phải cấu hình gì thêm khi cài. Đổi mã này = mọi màn hình
+   quầy đang mở phải tải lại. */
+function shDeviceSecret(): string {
+  $s = shSetting('device_secret', '');
+  if ($s === '') {
+    $s = bin2hex(random_bytes(32));
+    shSetSetting('device_secret', $s);
+  }
+  return $s;
+}
+
+/* Cửa sổ thời gian hiện tại — mã đổi mỗi khi số này tăng. */
+function shWindow(?int $at = null): int {
+  return intdiv($at ?? time(), SH_CODE_PERIOD);
+}
+
+/* Sinh mã 6 số cho một cửa sổ, theo đúng cách TOTP rút số từ HMAC.
+   Cùng một cửa sổ thì màn hình quầy và server luôn ra cùng một mã, nên
+   không cần lưu mã nào vào đâu cả. */
+function shCode(int $window): string {
+  $h   = hash_hmac('sha256', (string)$window, shDeviceSecret(), true);
+  $off = ord($h[strlen($h) - 1]) & 0x0f;
+  $num = ((ord($h[$off])     & 0x7f) << 24)
+       | ((ord($h[$off + 1]) & 0xff) << 16)
+       | ((ord($h[$off + 2]) & 0xff) << 8)
+       |  (ord($h[$off + 3]) & 0xff);
+  return str_pad((string)($num % 1000000), 6, '0', STR_PAD_LEFT);
+}
+
+/* Kiểm mã nhân viên vừa nhập. Chấp nhận cửa sổ trước và cửa sổ sau để bù
+   đồng hồ máy quầy chạy lệch vài giây — nếu chỉ nhận đúng cửa sổ hiện tại
+   thì người gõ vào đúng lúc mã đang đổi sẽ bị báo sai một cách vô lý.
+
+   Trả về số cửa sổ đã khớp (để bên gọi ghi lại, chặn dùng lại mã đó),
+   hoặc null nếu sai. So sánh bằng hash_equals để không lộ thông tin qua
+   thời gian so sánh. */
+function shVerifyCode(string $input): ?int {
+  $input = preg_replace('/\D/', '', $input);
+  if (strlen($input) !== 6) return null;
+
+  $now = shWindow();
+  foreach ([$now, $now - 1, $now + 1] as $w) {
+    if (hash_equals(shCode($w), $input)) return $w;
+  }
+  return null;
+}
+
+/* Mã này đã được người đó dùng chưa? Mã sống 30 giây, đủ để một người
+   chấm vào rồi đưa điện thoại cho người bên cạnh chấm tiếp — nên một mã
+   chỉ cho dùng một lần cho mỗi người. */
+function shCodeUsed(int $employeeId, int $window): bool {
+  $st = db()->prepare('SELECT 1 FROM attendance
+                        WHERE employee_id = ?
+                          AND (in_code_window = ? OR out_code_window = ?)
+                        LIMIT 1');
+  $st->execute([$employeeId, $window, $window]);
+  return (bool)$st->fetchColumn();
+}
+
+/* ---------------- vị trí ---------------- */
+
+/* Khoảng cách giữa hai toạ độ, tính bằng mét (công thức haversine).
+   Dùng để biết nhân viên đứng cách quán bao xa lúc bấm nút. */
+function shDistance(float $lat1, float $lng1, float $lat2, float $lng2): int {
+  $R = 6371000.0;
+  $dLat = deg2rad($lat2 - $lat1);
+  $dLng = deg2rad($lng2 - $lng1);
+  $a = sin($dLat / 2) ** 2
+     + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dLng / 2) ** 2;
+  return (int)round($R * 2 * atan2(sqrt($a), sqrt(1 - $a)));
+}
+
+/* ---------------- cấu hình trong CSDL ---------------- */
+
+function shSetting(string $key, ?string $default = null): ?string {
+  $st = db()->prepare('SELECT value FROM settings WHERE key = ?');
+  $st->execute([$key]);
+  $v = $st->fetchColumn();
+  return $v === false ? $default : (string)$v;
+}
+
+function shSetSetting(string $key, string $value): void {
+  db()->prepare('INSERT INTO settings (key, value) VALUES (?,?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      ->execute([$key, $value]);
+}
+
+/* ---------------- phiên đăng nhập ---------------- */
+
+function shClientIp(): string {
+  return (string)($_SERVER['REMOTE_ADDR'] ?? '');
+}
+
+/* Token gửi cho máy người dùng là bản gốc, thứ lưu lại là bản băm —
+   lộ file CSDL cũng không mạo danh ai được. */
+function shNewSession(int $employeeId): string {
+  $token = bin2hex(random_bytes(32));
+  $now   = time();
+  db()->prepare('INSERT INTO sessions (token_hash, employee_id, created_at, last_seen, user_agent)
+                 VALUES (?,?,?,?,?)')
+      ->execute([
+        hash('sha256', $token), $employeeId, $now, $now,
+        substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200),
+      ]);
+  return $token;
+}
+
+/* Trả về bản ghi nhân viên đang đăng nhập, hoặc null. Nhân viên đã tắt
+   active thì coi như hết phiên luôn — nghỉ việc là mất quyền ngay. */
+function shCurrentUser(): ?array {
+  $auth = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+  if (!preg_match('/Bearer\s+([0-9a-f]{64})/i', $auth, $m)) return null;
+
+  $st = db()->prepare('SELECT e.*, s.token_hash
+                         FROM sessions s
+                         JOIN employees e ON e.id = s.employee_id
+                        WHERE s.token_hash = ? AND e.active = 1');
+  $st->execute([hash('sha256', $m[1])]);
+  $row = $st->fetch();
+  if (!$row) return null;
+
+  db()->prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?')
+      ->execute([time(), $row['token_hash']]);
+  return $row;
+}
+
+function shRequireUser(): array {
+  $u = shCurrentUser();
+  if (!$u) {
+    /* Gắn mã riêng cho trường hợp "hết phiên". Giao diện chỉ được tự đăng
+       xuất khi thấy mã này — 401 còn dùng cho "sai mật khẩu" nữa, mà gõ
+       nhầm mật khẩu một lần rồi bị văng ra ngoài thì quá vô lý. */
+    if (function_exists('out'))
+      out(['ok' => false, 'code' => 'session_expired',
+           'error' => 'Phiên đăng nhập đã hết. Vui lòng đăng nhập lại.'], 401);
+    shFail('Phiên đăng nhập đã hết. Vui lòng đăng nhập lại.', 401);
+  }
+  return $u;
+}
+
+function shRequireManager(): array {
+  $u = shRequireUser();
+  if (!in_array($u['role'], ['manager', 'owner'], true))
+    shFail('Mục này chỉ quản lý mới xem được.', 403);
+  return $u;
+}
+
+/* ---------------- chặn dò PIN ---------------- */
+
+/* Còn bị khoá thì trả về số giây phải chờ, không thì 0. */
+function shLockLeft(string $phone): int {
+  $st = db()->prepare('SELECT locked_until FROM login_attempts WHERE phone = ? AND ip = ?');
+  $st->execute([$phone, shClientIp()]);
+  $until = (int)$st->fetchColumn();
+  return max(0, $until - time());
+}
+
+function shNoteLoginFail(string $phone): void {
+  $now = time();
+  $ip  = shClientIp();
+  db()->prepare('INSERT INTO login_attempts (phone, ip, failed, last_try) VALUES (?,?,1,?)
+                 ON CONFLICT(phone, ip) DO UPDATE SET
+                   failed   = failed + 1,
+                   last_try = excluded.last_try')
+      ->execute([$phone, $ip, $now]);
+
+  /* Sai 5 lần thì nghỉ 5 phút. Với PIN 6 số, cách này kéo thời gian dò
+     hết một triệu tổ hợp từ vài phút lên vài năm. */
+  $st = db()->prepare('SELECT failed FROM login_attempts WHERE phone = ? AND ip = ?');
+  $st->execute([$phone, $ip]);
+  if ((int)$st->fetchColumn() >= 5) {
+    db()->prepare('UPDATE login_attempts SET locked_until = ?, failed = 0
+                    WHERE phone = ? AND ip = ?')
+        ->execute([$now + 300, $phone, $ip]);
+  }
+}
+
+function shClearLoginFails(string $phone): void {
+  db()->prepare('DELETE FROM login_attempts WHERE phone = ? AND ip = ?')
+      ->execute([$phone, shClientIp()]);
+}
+
+/* ---------------- bộ phận & hệ số ---------------- */
+
+/* Những bộ phận một người làm được. Chưa gán bộ phận nào thì làm được hết —
+   quán nhỏ, người ít, ai cũng đỡ được việc của nhau. */
+function shDeptsOf(int $eid): array {
+  $st = db()->prepare('SELECT d.id, d.name, d.color, d.sort
+                         FROM employee_departments ed
+                         JOIN departments d ON d.id = ed.department_id
+                        WHERE ed.employee_id = ?
+                        ORDER BY d.sort, d.name');
+  $st->execute([$eid]);
+  $rows = $st->fetchAll();
+  if (!$rows) $rows = db()->query('SELECT id, name, color, sort FROM departments
+                                    ORDER BY sort, name')->fetchAll();
+  foreach ($rows as &$r) { $r['id'] = (int)$r['id']; $r['sort'] = (int)$r['sort']; }
+  unset($r);
+  return $rows;
+}
+
+/* Có được phép chấm công / xếp ca cho bộ phận này không. */
+function shCoBoPhan(int $eid, int $deptId): bool {
+  if ($deptId <= 0) return true;
+  foreach (shDeptsOf($eid) as $d) if ($d['id'] === $deptId) return true;
+  return false;
+}
+
+/* Hệ số của một người ở một bộ phận.
+
+   Có dòng riêng cho bộ phận đó thì lấy, không thì lấy hệ số chung của
+   người đó. Người chỉ làm một bên không phải khai gì thêm; người làm hai
+   bên với hai giá thì khai thêm đúng chỗ khác giá. */
+function shRate(int $eid, int $deptId = 0): float {
+  if ($deptId > 0) {
+    $st = db()->prepare('SELECT rate FROM employee_rates
+                          WHERE employee_id = ? AND department_id = ?');
+    $st->execute([$eid, $deptId]);
+    $r = $st->fetchColumn();
+    if ($r !== false) return (float)$r;
+  }
+  $st = db()->prepare('SELECT rate FROM employees WHERE id = ?');
+  $st->execute([$eid]);
+  return (float)$st->fetchColumn();
+}
+
+/* Giờ công tháng đó, tách theo bộ phận. Trả về [department_id => số giây],
+   trong đó khoá 0 là những ca chưa ghi bộ phận (dữ liệu cũ, hoặc người chỉ
+   làm một bên nên lúc chấm không hỏi). */
+function shGioTheoBoPhan(int $eid, string $month): array {
+  $st = db()->prepare('SELECT COALESCE(department_id, 0) AS bp,
+                              COALESCE(SUM(clock_out_at - clock_in_at), 0) AS secs
+                         FROM attendance
+                        WHERE employee_id = ? AND work_date LIKE ?
+                          AND clock_out_at IS NOT NULL
+                        GROUP BY bp');
+  $st->execute([$eid, $month . '-%']);
+  $ra = [];
+  foreach ($st->fetchAll() as $r) $ra[(int)$r['bp']] = (int)$r['secs'];
+  return $ra;
+}
+
+/* ---------------- thời gian & giờ công ---------------- */
+
+/* "Hôm nay" theo giờ Việt Nam, dạng YYYY-MM-DD. */
+function shToday(?int $at = null): string {
+  return date('Y-m-d', $at ?? time());
+}
+
+/* Số giờ của một ca, làm tròn 2 số lẻ. Ca chưa chấm ra thì tính tới bây giờ. */
+function shHours(array $att, ?int $now = null): float {
+  $out = $att['clock_out_at'] ?? null;
+  $end = $out !== null ? (int)$out : ($now ?? time());
+  return round(max(0, $end - (int)$att['clock_in_at']) / 3600, 2);
+}
+
+/* ---------------- tuần làm việc ---------------- */
+
+/* Thứ Hai của tuần chứa ngày đưa vào. Không đưa gì thì lấy TUẦN SAU —
+   đăng ký ca rảnh là việc làm trước, mở app ra mà thấy tuần đang chạy thì
+   lần nào cũng phải bấm sang tuần kế, mười lần như một. */
+function shWeekStart($date = '') {
+  $mốc = preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)
+       ? strtotime($date)
+       : strtotime('+7 days');
+  return date('Y-m-d', strtotime('monday this week', $mốc));
+}
+
+function shAddDays($date, $n) {
+  return date('Y-m-d', strtotime($date . ' +' . (int)$n . ' days'));
+}
+
+/* Bảy ngày của tuần, kèm nhãn tiếng Việt để giao diện khỏi phải tự dịch. */
+function shWeekDays($week) {
+  $thu = ['Thứ 2','Thứ 3','Thứ 4','Thứ 5','Thứ 6','Thứ 7','Chủ nhật'];
+  $ra  = [];
+  for ($i = 0; $i < 7; $i++) {
+    $d = shAddDays($week, $i);
+    $ra[] = [
+      'date'  => $d,
+      'label' => $thu[$i],
+      'short' => date('d/m', strtotime($d)),
+      'today' => $d === shToday(),
+    ];
+  }
+  return $ra;
+}
+
+/* Tuần đã chốt lịch chưa. Chốt rồi thì nhân viên không sửa đăng ký rảnh
+   được nữa — sửa sau khi lịch đã dán lên tường thì chỉ gây loạn. */
+function shWeekLocked($week) {
+  return shSetting('published_' . $week, '') === '1';
+}
+
+/* Dựng toàn bộ lưới xếp ca của một tuần: mỗi ô là ngày × ca × bộ phận,
+   kèm ai đã được xếp và ai đang rảnh mà làm được bộ phận đó.
+
+   Dùng chung cho cả lệnh xem lưới lẫn lệnh xếp tự động — nếu hai bên tự
+   tính lấy, chỉ cần lệch một điều kiện là máy báo "đủ người" trong khi
+   màn hình quản lý vẫn đỏ, và không ai hiểu bên nào đúng. */
+function shScheduleData($week) {
+  $het    = shAddDays($week, 6);
+  $shifts = db()->query('SELECT * FROM shifts WHERE active = 1 ORDER BY sort')->fetchAll();
+  $depts  = db()->query('SELECT * FROM departments ORDER BY sort, name')->fetchAll();
+
+  /* Ai rảnh ca nào, và nhận bên nào. department_id = 0 nghĩa là bên nào
+     cũng được — người chỉ làm một bộ phận, hoặc đăng ký từ bản cũ. */
+  $st = db()->prepare('SELECT v.work_date, v.shift_id, v.department_id, e.id, e.name
+                         FROM availability v
+                         JOIN employees e ON e.id = v.employee_id AND e.active = 1
+                        WHERE v.work_date BETWEEN ? AND ?
+                        ORDER BY e.name');
+  $st->execute([$week, $het]);
+  $ranh = [];
+  foreach ($st->fetchAll() as $r)
+    $ranh[$r['work_date'] . '|' . $r['shift_id']][] =
+      ['id' => (int)$r['id'], 'name' => $r['name'], 'bp' => (int)$r['department_id']];
+
+  /* Ai đã được xếp */
+  $st = db()->prepare('SELECT a.*, e.name FROM assignments a
+                         JOIN employees e ON e.id = a.employee_id
+                        WHERE a.work_date BETWEEN ? AND ?
+                        ORDER BY e.name');
+  $st->execute([$week, $het]);
+  $xep = [];
+  foreach ($st->fetchAll() as $r)
+    $xep[$r['work_date'] . '|' . $r['shift_id'] . '|' . $r['department_id']][] =
+      ['id' => (int)$r['employee_id'], 'name' => $r['name']];
+
+  /* Nhân viên nào thuộc bộ phận nào. Ai chưa gán bộ phận nào thì coi như
+     làm được hết — quán nhỏ, người ít, ai cũng đỡ được việc của nhau. */
+  $thuoc = [];
+  foreach (db()->query('SELECT * FROM employee_departments')->fetchAll() as $r)
+    $thuoc[(int)$r['employee_id']][(int)$r['department_id']] = true;
+
+  $can = [];
+  foreach (db()->query('SELECT * FROM slot_requirements')->fetchAll() as $r)
+    $can[$r['work_date'] . '|' . $r['shift_id'] . '|' . $r['department_id']] = (int)$r['min_staff'];
+
+  $slots = [];
+  foreach (shWeekDays($week) as $d) {
+    foreach ($shifts as $s) {
+      foreach ($depts as $p) {
+        $key   = $d['date'] . '|' . $s['id'] . '|' . $p['id'];
+        $keyCa = $d['date'] . '|' . $s['id'];
+        $chung = '*|' . $s['id'] . '|' . $p['id'];
+
+        /* Rảnh ca này VÀ nhận đúng bên này. Ai đăng ký kèm bộ phận thì
+           chỉ hiện ở đúng bộ phận đó — họ đã nói rõ tuần này nhận bên nào,
+           xếp sang bên khác là xếp trái ý. Ai để 0 thì hiện ở mọi bên họ
+           làm được, như trước. */
+        $duocPhep = [];
+        $daCo     = [];
+        foreach (isset($ranh[$keyCa]) ? $ranh[$keyCa] : [] as $ng) {
+          if (isset($thuoc[$ng['id']]) && !isset($thuoc[$ng['id']][(int)$p['id']])) continue;
+          if ($ng['bp'] !== 0 && $ng['bp'] !== (int)$p['id']) continue;
+          /* Một người có thể có nhiều dòng cho cùng một buổi (nhận cả gym
+             lẫn barber). Ở một ô cụ thể thì họ chỉ được hiện một lần. */
+          if (isset($daCo[$ng['id']])) continue;
+          $daCo[$ng['id']] = true;
+          $duocPhep[] = ['id' => $ng['id'], 'name' => $ng['name']];
+        }
+
+        $slots[] = [
+          'date'          => $d['date'],
+          'shift_id'      => (int)$s['id'],
+          'department_id' => (int)$p['id'],
+          'min_staff'     => isset($can[$key]) ? $can[$key]
+                           : (isset($can[$chung]) ? $can[$chung] : 1),
+          'assigned'      => isset($xep[$key]) ? $xep[$key] : [],
+          'available'     => $duocPhep,
+        ];
+      }
+    }
+  }
+
+  return [
+    'week'        => $week,
+    'days'        => shWeekDays($week),
+    'shifts'      => $shifts,
+    'departments' => $depts,
+    'slots'       => $slots,
+    'published'   => shWeekLocked($week),
+  ];
+}
+
+/* ---------------- cờ & nhật ký ---------------- */
+
+function shAddFlag(int $attendanceId, string $flag): void {
+  $st = db()->prepare('SELECT flags FROM attendance WHERE id = ?');
+  $st->execute([$attendanceId]);
+  $cur = array_filter(explode(',', (string)$st->fetchColumn()));
+  if (in_array($flag, $cur, true)) return;
+  $cur[] = $flag;
+  db()->prepare('UPDATE attendance SET flags = ? WHERE id = ?')
+      ->execute([implode(',', $cur), $attendanceId]);
+}
+
+/* Gỡ một cờ. Dùng khi quản lý đã sửa xong cái làm nó nổi lên — ca quên
+   chấm ra mà đã điền giờ ra thì không còn là "quên" nữa, để nguyên cờ thì
+   danh sách "cần xem lại" không bao giờ vơi và người ta thôi nhìn nó. */
+function shDelFlag(int $attendanceId, string $flag): void {
+  $st = db()->prepare('SELECT flags FROM attendance WHERE id = ?');
+  $st->execute([$attendanceId]);
+  $cur = array_filter(explode(',', (string)$st->fetchColumn()));
+  $moi = array_values(array_filter($cur, function ($f) use ($flag) { return $f !== $flag; }));
+  if (count($moi) === count($cur)) return;
+  db()->prepare('UPDATE attendance SET flags = ? WHERE id = ?')
+      ->execute([implode(',', $moi), $attendanceId]);
+}
+
+function shAudit(?int $employeeId, string $action, string $detail = ''): void {
+  db()->prepare('INSERT INTO audit_log (employee_id, action, detail, ip, created_at)
+                 VALUES (?,?,?,?,?)')
+      ->execute([$employeeId, $action, $detail, shClientIp(), time()]);
+}
