@@ -839,9 +839,6 @@ pos(d, products, cat){
         ${API.isManager() ? '<button class="btn nho" data-act="thuTat">Tắt</button>' : ''}</div>` : ''}
     <div class="posgrid">
       <div class="cot cot2">
-        ${API.user.role === 'counter' || API.isManager() ? `<button class="card macc" data-act="kiosk" title="Phóng to mã">
-            <span class="grow"><span class="dim">Mã chấm công</span><b id="posMa">— — —</b></span>
-            <span class="macc-con"><i id="posMaBar"></i></span><span class="dim">Phóng to ›</span></button>` : ''}
         ${nhan ? `<div class="card catt ok">
             <span class="grow">Ca <b>${esc(nhan.shift_name)}</b> · ${esc(nhan.who || '')} nhận lúc ${gioPhut(nhan.at)}</span>
             ${nhan.cash_diff || nhan.item_diff
@@ -1671,7 +1668,6 @@ Object.assign(App, {
         if (this.posCat && !p.rows.some(x => x.sell && x.category === this.posCat)) this.posCat = '';
         if (this.demTo === undefined) this.docDemTien();
         view.innerHTML = Views.pos(d, p.rows, this.posCat);
-        this.chayMaQuay();
         this.noiDemNhanh();
         this.veGio();
         break;
@@ -2821,36 +2817,6 @@ Object.assign(App, {
       this.data.goods = null;
       this.render();
     }catch(e){ toast(e.message, 'bad'); }
-  },
-
-  /* Mã chấm công nhỏ ở Quầy: hỏi máy chủ mỗi khi mã hết hạn (mã sinh trên
-     máy chủ, không tự tính ở đây). Rời Quầy là thẻ biến mất, vòng hỏi tự dừng. */
-  chayMaQuay(){
-    clearTimeout(this._maQuay);
-    const tick = async () => {
-      if (!document.getElementById('posMa')) return;
-      let tiep = 10;
-      try{
-        const r = await API.call('qr_code');
-        const el = document.getElementById('posMa'), bar = document.getElementById('posMaBar');
-        if (!el) return;
-        el.textContent = r.code.slice(0, 3) + ' ' + r.code.slice(3);
-        if (bar){
-          bar.style.transition = 'none'; bar.style.width = (r.expires_in / r.period * 100) + '%';
-          requestAnimationFrame(() => requestAnimationFrame(() => {
-            bar.style.transition = `width ${r.expires_in}s linear`; bar.style.width = '0%';
-          }));
-        }
-        tiep = r.expires_in;
-      }catch(e){ /* mất mạng: thử lại sau 10 giây */ }
-      this._maQuay = setTimeout(tick, tiep * 1000 + 300);
-    };
-    if (!this._maWake){
-      /* Máy quầy ngủ rồi thức: hỏi mã mới ngay, khỏi hiện mã đã hết hạn. */
-      this._maWake = () => { if (!document.hidden && document.getElementById('posMa')) this.chayMaQuay(); };
-      document.addEventListener('visibilitychange', this._maWake);
-    }
-    tick();
   },
 
   noiPigym(){
