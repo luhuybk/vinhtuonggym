@@ -563,19 +563,25 @@ cards(d){
 /* ---------------- hội viên: thêm / sửa thông tin ---------------- */
 memberEdit(m, dup){
   const moi = !m.id;
+  /* Máy quầy không đổi tên / số / mã vân tay của hồ sơ đã có — ô nào còn
+     trống thì vẫn điền được. Máy chủ cũng chặn. */
+  const khoa = !moi && !API.isManager();
   return `<div class="wrap">
     <button class="lui" data-act="${moi ? 'tab' : 'memBack'}" data-id="members">‹ ${moi ? 'Hội viên' : esc(m.name)}</button>
     <h2 style="margin-bottom:14px">${moi ? 'Hội viên mới' : 'Sửa thông tin'}</h2>
     <form id="memForm" class="hep">
-      <div class="field"><label>Họ tên</label>
-        <input name="name" value="${esc(m.name || '')}" required autocomplete="off"></div>
-      <div class="field"><label>Số điện thoại</label>
-        ${m.phone_hidden
+      <div class="field"><label>Họ tên${khoa ? ' <span class="dim">🔒</span>' : ''}</label>
+        <input name="name" value="${esc(m.name || '')}" required autocomplete="off" ${khoa ? 'readonly class="khoa"' : ''}></div>
+      <div class="field"><label>Số điện thoại${khoa && m.phone ? ' <span class="dim">🔒</span>' : ''}</label>
+        ${khoa && m.phone
+          ? `<input type="tel" value="${esc(m.phone)}" readonly class="khoa">`
+          : m.phone_hidden
           ? `<input name="phone" type="tel" inputmode="numeric" value="" autocomplete="off" placeholder="${esc(m.phone)} — để trống là giữ số cũ">
              <p class="dim" style="margin:4px 0 0">Số đã được che. Chỉ gõ khi cần đổi sang số mới.</p>`
           : `<input name="phone" type="tel" inputmode="numeric" value="${esc(m.phone || '')}" autocomplete="off">`}</div>
-      <div class="field"><label>Mã trên máy vân tay <span class="dim">(nếu có)</span></label>
-        <input name="fp_code" inputmode="numeric" value="${esc(m.fp_code || '')}" autocomplete="off"></div>
+      <div class="field"><label>Mã trên máy vân tay <span class="dim">${khoa && m.fp_code ? '🔒' : '(nếu có)'}</span></label>
+        <input name="fp_code" inputmode="numeric" value="${esc(m.fp_code || '')}" autocomplete="off" ${khoa && m.fp_code ? 'readonly class="khoa"' : ''}></div>
+      ${khoa ? '<p class="dim" style="margin:-4px 0 12px">🔒 Đổi họ tên, số điện thoại hay mã vân tay của khách cần quản lý.</p>' : ''}
       <div class="field"><label>Ghi chú</label>
         <input name="note" value="${esc(m.note || '')}" autocomplete="off"></div>
       ${dup ? `<div class="card canh">
@@ -591,10 +597,13 @@ memberEdit(m, dup){
 },
 
 /* ---------------- đăng ký / gia hạn gói ---------------- */
-renew(m, packs, rn, groups){
+renew(m, packs, rn, groups, daTap){
   const ds = packs.filter(p => p.kind === 'goi');
   const g = ds.find(p => p.id === rn.pid);
   const ql = API.isManager();
+  /* Gói giá khách mới: khách đã từng đăng ký thì máy quầy không chọn được.
+     Máy chủ còn kiểm thêm số điện thoại, trùng tên — đây chỉ để khỏi bấm. */
+  const camMoi = p => p.new_only && daTap && !ql;
   const noiTiep = m.left != null && m.left > 0;
   const tuQuaHan = !noiTiep && m.od && m.od.first;
   const start = (ql && rn.start) || (noiTiep ? m.end_date : tuQuaHan || homNay());
@@ -603,10 +612,12 @@ renew(m, packs, rn, groups){
   const canChup = g && g.hssv && !['ok', 'pending'].includes(tt);
   const thieuAnh = canChup && !rn.card && !rn.zalo && !ql;
   const gia = ql && rn.price != null ? rn.price : (g ? g.price : 0);
-  const nut = p => `<button class="${p.id === rn.pid ? 'on' : ''}" data-act="pickPack" data-id="${p.id}">
+  const nut = p => `<button class="${p.id === rn.pid ? 'on' : ''}${camMoi(p) ? ' khoa' : ''}" data-act="pickPack" data-id="${p.id}"
+        ${camMoi(p) ? 'disabled title="Khách đã từng đăng ký — không áp dụng giá khách mới"' : ''}>
         <b>${esc(p.name)}</b>
         <span>${p.price ? tienK(p.price) : '<em>chưa có giá</em>'}</span>
         <i>${p.days} ngày${p.days_text ? ' · ' + esc(p.days_text) : ''}</i>
+        ${p.new_only ? `<small class="kmoi">${camMoi(p) ? '🔒 chỉ khách mới' : '🆕 khách mới · 1 lần'}</small>` : ''}
       </button>`;
   /* Gói xếp theo mục (khách thường, HSSV…), đúng thứ tự chủ đã kéo. */
   const nhom = (groups || []).map(x => ({ten: x.name, ds: ds.filter(p => p.grp === x.name)})).filter(x => x.ds.length);
@@ -647,6 +658,12 @@ renew(m, packs, rn, groups){
       <div class="field"><label>Ghi chú <span class="dim">(không bắt buộc)</span></label>
         <input id="rnNote" value="${esc(rn.note || '')}" placeholder="${ql ? 'giảm giá, khuyến mãi…' : 'ghi chú cho quản lý…'}" autocomplete="off"></div>
     </div>
+
+    ${g && g.new_only ? `<div class="card kmoicard">
+        <b>🆕 Giá khách mới — mỗi người một lần</b>
+        <p class="dim">${ql ? 'Bạn là quản lý nên bán được cho mọi khách. Máy quầy chỉ bán được cho người chưa từng đăng ký, có số điện thoại thật chưa nằm ở hồ sơ nào khác, không trùng tên hội viên cũ.'
+          : 'Chỉ bán cho người đăng ký lần đầu, hồ sơ phải có số điện thoại thật của khách. Khách cũ, trùng số hay trùng tên hội viên cũ thì máy sẽ chặn — cần thì nhờ quản lý.'}</p>
+      </div>` : ''}
 
     ${g && g.hssv ? `<div class="card hssvchup">
         <b>🎓 Gói học sinh / sinh viên</b>
@@ -1539,7 +1556,8 @@ packs(rows, groups){
       <span class="bang dim" data-loai="${g.kind !== 'goi' ? LOAI_DV[g.kind] : ''}">${g.days_text ? '= ' + g.days : (g.kind !== 'goi' ? LOAI_DV[g.kind] : '')}</span>
       <label class="nho2 gialb"><input class="o num pk${g.price || g.kind !== 'goi' ? '' : ' thieu'}" data-k="price" inputmode="numeric"
              value="${oTien(g.price)}" placeholder="${g.kind === 'goi' ? 'giá' : 'miễn phí'}"> đ</label>
-      <label class="nho2 dunglb" title="Đang dùng"><input type="checkbox" class="pk" data-k="active" ${g.active ? 'checked' : ''}> dùng</label>
+      <span class="nho2 dunglb"><label title="Đang dùng"><input type="checkbox" class="pk" data-k="active" ${g.active ? 'checked' : ''}> dùng</label>
+        ${g.kind === 'goi' ? `<label title="Giá khuyến mãi: chỉ bán cho khách đăng ký lần đầu, mỗi người một lần"><input type="checkbox" class="pk" data-k="new_only" ${g.new_only ? 'checked' : ''}> khách mới</label>` : ''}</span>
       <button class="xoa" data-act="packDel" data-id="${g.id}" title="Xoá gói">×</button>
     </div>`;
   const goi = rows.filter(g => g.kind === 'goi');
@@ -1547,7 +1565,8 @@ packs(rows, groups){
   return `<div class="wrap">
     <h2 style="margin-bottom:6px">Gói tập & dịch vụ</h2>
     <details class="hd"><summary>Hướng dẫn</summary><p>Sửa xong ô nào là tự lưu. Đổi giá không ảnh hưởng người đã đóng trước đó.
-      Bỏ dấu “dùng” để ẩn khỏi màn bán, <b>×</b> để xoá hẳn — khách đã đăng ký gói đó vẫn giữ nguyên lịch sử.</p>
+      Bỏ dấu “dùng” để ẩn khỏi màn bán, <b>×</b> để xoá hẳn — khách đã đăng ký gói đó vẫn giữ nguyên lịch sử.
+      Đánh dấu “khách mới” cho gói giá khuyến mãi: máy quầy chỉ bán được cho người đăng ký lần đầu (có số điện thoại thật, không trùng hồ sơ cũ), mỗi người một lần.</p>
       <p>Mỗi mục gói là một nhóm khách: thường, học sinh sinh viên… Hết hạn = ngày đăng ký + số ngày,
       gõ được kiểu cộng: <b>31+30+31+7</b> cho gói 3 tháng tặng 1 tuần. Nắm <b>⋮⋮</b> để kéo đổi thứ tự hoặc sang mục khác.</p>
       <p><b>Bảo lưu</b>: khách nghỉ N ngày, hạn lùi ra N ngày, tra tên thấy “đang bảo lưu”.
@@ -1832,7 +1851,8 @@ Object.assign(App, {
   veRenew(){
     this.tatCam();
     const view = document.getElementById('view');
-    view.innerHTML = Views.renew(this.data.mem.member, this.data.packs, this.rn, this.data.packGroups);
+    view.innerHTML = Views.renew(this.data.mem.member, this.data.packs, this.rn, this.data.packGroups,
+      (this.data.mem.history || []).length > 0);
     const f = document.getElementById('camFile');
     if (f) f.addEventListener('change', () => {
       const file = f.files && f.files[0];
@@ -2021,7 +2041,8 @@ Object.assign(App, {
     await this.layGoi();
     /* Chọn sẵn gói khách đang dùng — người gia hạn gần như luôn lấy lại
        đúng gói cũ. Khách mới thì chưa chọn gì, để lễ tân phải bấm. */
-    const cu = m && this.data.packs.find(p => p.kind === 'goi' && p.name === m.package_name);
+    /* Gói giá khách mới thì không chọn sẵn: đã dùng rồi là không mua lại được. */
+    const cu = m && this.data.packs.find(p => p.kind === 'goi' && p.name === m.package_name && !p.new_only);
     this.rn = {pid: cu ? cu.id : 0, start: '', price: null, method: 'cash', note: ''};
     this.go('renew');
   },

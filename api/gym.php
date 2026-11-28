@@ -127,6 +127,47 @@ function gLaGoiHssv(array $g): bool {
   return (bool)preg_match('/hoc sinh|sinh vien|hssv/', gKhongDau(($g['grp'] ?? '') . ' ' . $g['name']));
 }
 
+/* Gói "chỉ khách mới": giá khuyến mãi cho người đăng ký LẦN ĐẦU, mỗi người
+   một lần. Lần đầu chạy sau khi có cột new_only thì tự đánh dấu các gói nằm
+   trong mục có chữ "khách mới" hoặc tên có "lần đầu" — từ đó chủ bật / tắt
+   bằng ô "khách mới" ở màn Gói tập. */
+function gDanhDauKhachMoi(): void {
+  $pdo = db();
+  if ($pdo->query("SELECT value FROM settings WHERE key = 'seed_new_only'")->fetchColumn()) return;
+  $sua = $pdo->prepare('UPDATE packages SET new_only = 1 WHERE id = ?');
+  foreach ($pdo->query("SELECT id, name, grp FROM packages WHERE kind = 'goi'")->fetchAll() as $g)
+    if (preg_match('/khach moi/', gKhongDau($g['grp'])) || preg_match('/lan dau/', gKhongDau($g['name'])))
+      $sua->execute([(int)$g['id']]);
+  $pdo->exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('seed_new_only', '1')");
+}
+
+/* Vì sao hội viên này KHÔNG được mua giá khách mới ('' = được). Lễ tân bán
+   giá khuyến mãi cho khách cũ rồi thu đủ giá thường là ăn chênh lệch — nên
+   chặn ở máy chủ:
+   - đã có bất kỳ lượt gói / dịch vụ nào (kể cả lịch sử nhập từ piGym);
+   - không có số điện thoại thật, hoặc số đó đã nằm ở hồ sơ khác — tạo hồ
+     sơ mới cho khách cũ để lách thì phải bịa số;
+   - trùng họ tên với một hội viên cũ đã từng tập. Hai người khác nhau trùng
+     tên thì quản lý bán (quản lý tự đặt giá được). */
+function gKhongPhaiKhachMoi(array $m): string {
+  $pdo = db();
+  $st = $pdo->prepare('SELECT COUNT(*) FROM memberships WHERE member_id = ?');
+  $st->execute([(int)$m['id']]);
+  if ((int)$st->fetchColumn() > 0) return 'Khách này đã từng đăng ký gói ở quán — giá khách mới chỉ áp dụng lần đầu.';
+  $so = (string)$m['phone'];
+  if (!preg_match('/^0\d{9}$/', $so)) return 'Gói khách mới cần số điện thoại thật của khách (10 số) — thêm số vào hồ sơ trước.';
+  $st = $pdo->prepare('SELECT name FROM members WHERE phone = ? AND id <> ? LIMIT 1');
+  $st->execute([$so, (int)$m['id']]);
+  if (($ten = $st->fetchColumn()) !== false) return "Số điện thoại này đã có ở hồ sơ khác ($ten) — không phải khách mới.";
+  $st = $pdo->prepare('SELECT mb.name, mb.phone FROM members mb
+                        WHERE mb.name_kd = ? AND mb.id <> ? AND EXISTS (SELECT 1 FROM memberships x WHERE x.member_id = mb.id) LIMIT 1');
+  $st->execute([(string)$m['name_kd'], (int)$m['id']]);
+  if ($cu = $st->fetch())
+    return 'Trùng tên với hội viên cũ ' . $cu['name'] . ($cu['phone'] !== '' ? ' (số đuôi ' . substr($cu['phone'], -4) . ')' : '')
+         . '. Nếu đúng là hai người khác nhau, nhờ quản lý bán gói này.';
+  return '';
+}
+
 /* Tình trạng thẻ HSSV: '' chưa có | pending chờ duyệt | ok | expired (đã
    duyệt nhưng quá ngày hiệu lực) | rejected. */
 function gTheHssv(array $m): array {
@@ -303,7 +344,7 @@ function gDrawerItems(?int $closeId, array $u): array {
     $ra[] = ['type' => 'member', 'id' => (int)$r['id'], 'amount' => (int)$r['price'],
              'method' => $r['method'], 'at' => (int)$r['created_at'], 'who' => $r['who'],
              'what' => $r['member'] . ' · ' . $r['package_name'], 'member_id' => (int)$r['member_id'],
-             'can_del' => $ql || ($r['close_id'] === null && (int)$r['employee_id'] === (int)$u['id'])];
+             'can_del' => $ql];
 
   $sql = "SELECT x.id, x.amount, x.reason, x.created_at, x.employee_id, x.close_id, e.name who
             FROM expenses x LEFT JOIN employees e ON e.id = x.employee_id WHERE x.$dk";
@@ -588,11 +629,12 @@ switch ($action) {
 case 'packages': {
   $u = shRequireUser();
   $tatCa = gLaQuanLy($u) && inp('all');
+  gDanhDauKhachMoi();
   $nhom = gNhom('goi');
   $rows = db()->query('SELECT * FROM packages ' . ($tatCa ? '' : 'WHERE active = 1 ')
                      . 'ORDER BY sort, id')->fetchAll();
   foreach ($rows as &$r) {
-    foreach (['id', 'days', 'price', 'sort', 'active'] as $k) $r[$k] = (int)$r[$k];
+    foreach (['id', 'days', 'price', 'sort', 'active', 'new_only'] as $k) $r[$k] = (int)$r[$k];
     if (!in_array($r['kind'], ['goi', 'baoluu', 'congngay'], true)) $r['kind'] = 'goi';
     $r['hssv'] = $r['kind'] === 'goi' && gLaGoiHssv($r);
   }
@@ -618,6 +660,8 @@ case 'package_save': {
   if ($id > 0) {
     db()->prepare('UPDATE packages SET name = ?, days = ?, days_text = ?, price = ?, active = ? WHERE id = ?')
         ->execute([$name, $days, $chu, $price, (int)(bool)inp('active', 1), $id]);
+    if (inp('new_only') !== null)
+      db()->prepare("UPDATE packages SET new_only = ? WHERE id = ? AND kind = 'goi'")->execute([inp('new_only') ? 1 : 0, $id]);
   } else {
     /* Gói mới vào đúng mục vừa bấm "+", đứng cuối mục đó. */
     $grp  = $kind === 'goi' ? trim((string)inp('grp', '')) : '';
@@ -713,7 +757,7 @@ case 'member_get': {
       'start_date' => $r['start_date'], 'end_date' => $r['end_date'], 'price' => (int)$r['price'],
       'method' => $r['method'], 'who' => $r['who'], 'note' => $r['note'],
       'at' => (int)$r['created_at'], 'closed' => $r['close_id'] !== null,
-      'can_del' => gLaQuanLy($u) || ($r['close_id'] === null && (int)$r['employee_id'] === (int)$u['id']),
+      'can_del' => gLaQuanLy($u),
     ];
   }
   /* Công nợ: các đơn ghi nợ và các lần trả, mới nhất trước. */
@@ -774,6 +818,23 @@ case 'member_save': {
     $f['name_kd'] = gKhongDau($f['name']);
   }
   if ($id === 0 && !isset($f['name'])) out(['ok' => false, 'error' => 'Chưa nhập tên.'], 400);
+
+  /* Máy quầy không đổi được tên / số điện thoại / mã vân tay của hồ sơ đã
+     có: đổi tên là "chuyển" gói của khách này sang người khác, đổi số là
+     biến khách cũ thành khách mới để bán giá khuyến mãi. Ô nào đang trống
+     thì vẫn điền vào được. Sửa nhầm thì nhờ quản lý. */
+  if ($id > 0 && !gLaQuanLy($u)) {
+    $st = db()->prepare('SELECT name, phone, fp_code FROM members WHERE id = ?');
+    $st->execute([$id]);
+    $cu = $st->fetch();
+    if (!$cu) out(['ok' => false, 'error' => 'Không tìm thấy hội viên này.'], 404);
+    if (isset($f['name']) && $f['name'] !== trim($cu['name']))
+      out(['ok' => false, 'code' => 'locked', 'error' => 'Đổi họ tên khách cần quản lý — máy quầy không sửa được.'], 403);
+    if (isset($f['phone']) && $f['phone'] !== $cu['phone'] && $cu['phone'] !== '')
+      out(['ok' => false, 'code' => 'locked', 'error' => 'Đổi số điện thoại khách cần quản lý — máy quầy chỉ thêm được số khi hồ sơ chưa có số.'], 403);
+    if (isset($f['fp_code']) && $f['fp_code'] !== $cu['fp_code'] && $cu['fp_code'] !== '')
+      out(['ok' => false, 'code' => 'locked', 'error' => 'Đổi mã vân tay cần quản lý.'], 403);
+  }
 
   /* Lễ tân không nhớ khách đã có hồ sơ chưa thì tạo mới cho chắc — rồi một
      người có hai hồ sơ, gia hạn vào hồ sơ này mà tra ra hồ sơ kia là "hết
@@ -837,6 +898,8 @@ case 'membership_add': {
   $st->execute([(int)inp('package_id', 0)]);
   $g = $st->fetch();
   if (!$g || $g['kind'] !== 'goi') out(['ok' => false, 'error' => 'Chưa chọn gói.'], 400);
+  if ((int)$g['new_only'] && !gLaQuanLy($u) && ($vi = gKhongPhaiKhachMoi($m)) !== '')
+    out(['ok' => false, 'code' => 'not_new', 'error' => $vi], 409);
 
   /* Nhân viên bán đúng gói theo bảng giá: không tự đổi giá, không lùi ngày
      bắt đầu. Giảm giá, khuyến mãi, nhập bù gói khách đóng hôm trước — việc
@@ -997,8 +1060,12 @@ case 'membership_save': {
   out(['ok' => true]);
 }
 
+/* Xoá gói đã bán: chỉ chủ / quản lý. Máy quầy bán gói, thu tiền rồi tự
+   xoá là tiền ra khỏi két mà không ai biết — bán nhầm thì nhờ quản lý xoá
+   (điện thoại quản lý xoá được ngay). */
 case 'membership_del': {
   $u  = shRequireUser();
+  if (!gLaQuanLy($u)) out(['ok' => false, 'error' => 'Xoá gói đã bán cần quản lý — bán nhầm thì báo quản lý xoá.'], 403);
   $id = (int)inp('id', 0);
   $st = db()->prepare('SELECT * FROM memberships WHERE id = ?');
   $st->execute([$id]);
