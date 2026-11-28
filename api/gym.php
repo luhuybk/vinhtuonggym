@@ -1075,6 +1075,118 @@ case 'pigym_import': {
   out(['ok' => true, 'saved' => !$xem] + $kq);
 }
 
+/* Gói tập + hàng hoá từ piGym, đi cùng file nhập khách. Chạy đúng MỘT lần
+   (cờ settings.pigym_catalog): tồn kho là con số của hôm chuyển, nhập lại
+   sau khi đã bán vài hôm là đè mất số thật.
+
+   Gói / món trùng tên với cái đã có thì sửa cái đó theo piGym (giá, số ngày),
+   không tạo thêm. Gói mẫu dựng sẵn lúc cài app ("1 tháng", "Vé ngày"…) mà
+   chưa bán lần nào thì ẩn đi — chỉ ẩn, vào Gói tập bật lại được. */
+case 'pigym_catalog': {
+  $u   = shRequireManager();
+  $xem = (bool)inp('preview', true);
+  $pdo = db();
+  $da  = (string)($pdo->query("SELECT value FROM settings WHERE key = 'pigym_catalog'")->fetchColumn() ?: '');
+  if ($da !== '') out(['ok' => true, 'done' => $da]);
+
+  $goiDs = is_array(inp('packages')) ? inp('packages') : [];
+  $monDs = is_array(inp('products')) ? inp('products') : [];
+  $kq = ['done' => '', 'pk_add' => 0, 'pk_upd' => 0, 'pk_hide' => [], 'pr_add' => 0, 'pr_upd' => 0, 'packages' => [], 'products' => []];
+
+  /* So tên lỏng: bỏ dấu, bỏ khoảng trắng và gạch — "Whey - 1 Ser" là "Whey 1 ser". */
+  $khoa = function (string $t): string { return preg_replace('/[^a-z0-9]/', '', gKhongDau($t)); };
+  $coGoi = [];
+  foreach ($pdo->query('SELECT id, name FROM packages')->fetchAll() as $r) $coGoi[$khoa($r['name'])] = (int)$r['id'];
+  $coMon = [];
+  foreach ($pdo->query('SELECT id, name, stock FROM products')->fetchAll() as $r) $coMon[$khoa($r['name'])] = $r;
+
+  if (!$xem) $pdo->beginTransaction();
+  if (!$xem) {
+    $nhomIns = $pdo->prepare('INSERT OR IGNORE INTO catalog_groups (kind, name, sort) VALUES (?,?,?)');
+    $nhomSua = $pdo->prepare('UPDATE catalog_groups SET sort = ? WHERE kind = ? AND name = ?');
+    foreach (array_values(array_unique(array_filter(array_map(function ($g) { return (string)($g['grp'] ?? ''); }, $goiDs)))) as $i => $n) {
+      $nhomIns->execute(['goi', $n, $i + 1]); $nhomSua->execute([$i + 1, 'goi', $n]);
+    }
+    foreach (array_values(array_unique(array_map(function ($m) { return (string)($m['category'] ?? 'Khác'); }, $monDs))) as $n)
+      $nhomIns->execute(['sp', $n, 50]);
+  }
+
+  $thu = 0;
+  $tenPg = [];
+  foreach ($goiDs as $g) {
+    $ten  = trim((string)($g['name'] ?? ''));
+    $kind = in_array($g['kind'] ?? '', ['baoluu', 'congngay'], true) ? $g['kind'] : 'goi';
+    $days = max($kind === 'goi' ? 1 : 0, min(3660, (int)($g['days'] ?? 0)));
+    $gia  = max(0, (int)($g['price'] ?? 0));
+    $grp  = $kind === 'goi' ? trim((string)($g['grp'] ?? '')) : '';
+    if ($ten === '') continue;
+    $kd = $khoa($ten);
+    $tenPg[$kd] = true;
+    $id = $coGoi[$kd] ?? 0;
+    $kq[$id ? 'pk_upd' : 'pk_add']++;
+    $kq['packages'][] = ['name' => $ten, 'kind' => $kind, 'days' => $days, 'price' => $gia, 'grp' => $grp, 'new' => !$id];
+    $thu++;
+    if ($xem) continue;
+    if ($id) $pdo->prepare('UPDATE packages SET name = ?, kind = ?, days = ?, days_text = \'\', price = ?, grp = ?, sort = ?, active = 1 WHERE id = ?')
+                 ->execute([$ten, $kind, $days, $gia, $grp, $thu + ($kind === 'goi' ? 0 : 100), $id]);
+    else {
+      $pdo->prepare('INSERT INTO packages (name, kind, days, price, sort, grp) VALUES (?,?,?,?,?,?)')
+          ->execute([$ten, $kind, $days, $gia, $thu + ($kind === 'goi' ? 0 : 100), $grp]);
+      $id = (int)$pdo->lastInsertId();
+    }
+    /* Lịch sử nhập từ piGym trước đó chưa trỏ được vào gói nào — giờ trỏ. */
+    $pdo->prepare("UPDATE memberships SET package_id = ? WHERE package_id IS NULL AND method = 'import' AND package_name = ?")
+        ->execute([$id, $ten]);
+  }
+  if ($goiDs) {
+    $mau = ['Vé ngày', '1 tháng', '1 tháng · HSSV', '3 tháng', '3 tháng · HSSV', 'Bảo lưu', 'Cộng dồn', 'Tặng buổi tập'];
+    foreach ($pdo->query('SELECT p.id, p.name, (SELECT COUNT(*) FROM memberships m WHERE m.package_id = p.id) n
+                            FROM packages p WHERE p.active = 1')->fetchAll() as $r) {
+      if (!in_array($r['name'], $mau, true) || (int)$r['n'] > 0 || isset($tenPg[$khoa($r['name'])])) continue;
+      $kq['pk_hide'][] = $r['name'];
+      if (!$xem) $pdo->prepare('UPDATE packages SET active = 0 WHERE id = ?')->execute([(int)$r['id']]);
+    }
+  }
+
+  foreach ($monDs as $m) {
+    $ten = trim((string)($m['name'] ?? ''));
+    $cat = trim((string)($m['category'] ?? '')) ?: 'Khác';
+    $gia = max(0, (int)($m['price'] ?? 0));
+    $ton = (int)($m['stock'] ?? 0);
+    if ($ten === '') continue;
+    $cu = $coMon[$khoa($ten)] ?? null;
+    $kq[$cu ? 'pr_upd' : 'pr_add']++;
+    $kq['products'][] = ['name' => $ten, 'category' => $cat, 'price' => $gia, 'stock' => $ton, 'new' => !$cu,
+                         'old_stock' => $cu ? (int)$cu['stock'] : null];
+    if ($xem) continue;
+    /* Hết hàng thì khỏi bắt đếm mỗi lần giao ca; nhập hàng về thì bật lại ở màn Hàng hoá. */
+    if ($cu) {
+      $id = (int)$cu['id'];
+      $pdo->prepare('UPDATE products SET price = ?, stock = ?, active = 1 WHERE id = ?')->execute([$gia, $ton, $id]);
+      $lech = $ton - (int)$cu['stock'];
+    } else {
+      $st = $pdo->prepare('SELECT COALESCE(MAX(sort),0) + 1 FROM products WHERE category = ?');
+      $st->execute([$cat]);
+      $pdo->prepare('INSERT INTO products (name, category, price, stock, count_shift, sort, created_at) VALUES (?,?,?,?,?,?,?)')
+          ->execute([$ten, $cat, $gia, $ton, $ton > 0 ? 1 : 0, (int)$st->fetchColumn(), time()]);
+      $id = (int)$pdo->lastInsertId();
+      $lech = $ton;
+    }
+    if ($lech !== 0)
+      $pdo->prepare("INSERT INTO stock_moves (product_id, kind, qty, note, employee_id, created_at) VALUES (?,'kiem',?,?,?,?)")
+          ->execute([$id, $lech, 'tồn kho chuyển từ piGym', (int)$u['id'], time()]);
+  }
+
+  if (!$xem) {
+    $pdo->prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('pigym_catalog', ?)")->execute([shToday()]);
+    $pdo->commit();
+    gNhom('goi'); gNhom('sp');
+    shAudit((int)$u['id'], 'pigym_catalog', "gói +{$kq['pk_add']} sửa {$kq['pk_upd']} ẩn " . count($kq['pk_hide'])
+                                           . ", hàng +{$kq['pr_add']} sửa {$kq['pr_upd']}");
+  }
+  out(['ok' => true, 'saved' => !$xem] + $kq);
+}
+
 /* Dán danh sách hội viên cũ từ Excel / Google Sheet. preview = true thì
    chỉ đọc thử và trả lại cho xem, chưa ghi gì — dán nhầm cột mà ghi luôn
    thì dọn ba trăm hồ sơ hỏng còn mệt hơn gõ tay. */

@@ -754,8 +754,9 @@ pigym(pg){
       Mỗi khách vào kèm cả lịch sử gói; mã khách piGym thành mã vân tay. Nhập lại lần hai không bị trùng.</p>
     ${pg.busy ? `<p><b>${esc(pg.busy)}</b></p>` : `<label class="btn ghost">📂 Chọn file piGym<input type="file" id="pgFile" accept=".json,application/json" hidden></label>`}
     ${pg.err ? `<p class="bad" style="margin-top:8px">${esc(pg.err)}</p>` : ''}
+    ${Views.pigymCat(pg.cat)}
     ${k ? `<div style="margin-top:12px">
-        <b>${k.saved ? (pg.err ? 'Nhập dở — đã vào' : 'Đã nhập xong') : 'Sẽ nhập'}: ${k.add} khách mới · ${k.merge} gộp vào khách đã có · ${k.skip} bỏ qua (đã nhập rồi)</b>
+        <b>Khách — ${k.saved ? (pg.err ? 'nhập dở, đã vào' : 'đã nhập xong') : 'sẽ nhập'}: ${k.add} khách mới · ${k.merge} gộp vào khách đã có · ${k.skip} bỏ qua (đã nhập rồi)</b>
         <div class="dim">${k.ms} lượt gói · ${k.active} khách còn hạn${k.saved ? '' : ` · file làm ngày ${ngayDep(pg.made || '')}`}</div>
         <p class="dim" style="margin:4px 0 0">Gói nhập vào không tính vào doanh thu hay két — tiền đó piGym đã thu.
           Gộp = khách lễ tân đã tạo trên app, trùng cả số điện thoại lẫn tên.</p>
@@ -765,8 +766,38 @@ pigym(pg){
             <td>${esc(r.phone)}</td><td>${ngayDep(congNgay(r.end_date, -1))}</td><td>${r.n}</td>
             <td>${r.merge ? '<span class="badge warn">gộp</span>' : ''}</td></tr>`).join('')}</tbody>
         </table></div><div class="dim" style="margin-top:4px">Bảng chỉ liệt kê khách còn hạn. Ngày ở đây khớp cột NKT của piGym.</div>` : ''}
-        ${!k.saved && (k.add + k.merge) ? `<button class="btn pri" data-act="pgSave" style="margin-top:10px">Nhập ${k.add + k.merge} khách</button>` : ''}
       </div>` : ''}
+    ${(() => {
+      if (!k || k.saved) return '';
+      const c = pg.cat, coCat = c && !c.done && !c.saved && (c.packages.length + c.products.length);
+      const viec = [k.add + k.merge ? `${k.add + k.merge} khách` : '', coCat ? `${c.packages.length} gói` : '', coCat ? `${c.products.length} món hàng` : '']
+        .filter(Boolean);
+      return viec.length ? `<button class="btn pri" data-act="pgSave" style="margin-top:12px">Nhập ${viec.join(' + ')}</button>` : '';
+    })()}
+  </div>`;
+},
+
+/* Gói tập + hàng hoá đi kèm file piGym. */
+pigymCat(c){
+  if (!c) return '';
+  if (c.done) return `<p class="dim" style="margin-top:12px">Gói tập và hàng hoá đã nhập từ piGym ngày ${ngayDep(c.done)} — lần này chỉ nhập khách.</p>`;
+  const ten = {goi: '', baoluu: 'bảo lưu', congngay: 'cộng ngày'};
+  const moi = r => r.new ? '<span class="badge on">mới</span>' : '<span class="badge warn">sửa theo piGym</span>';
+  return `<div style="margin-top:12px">
+    <b>Gói tập & dịch vụ — ${c.saved ? 'đã nhập' : 'sẽ nhập'}: ${c.pk_add} mới · ${c.pk_upd} sửa theo piGym</b>
+    ${c.pk_hide.length ? `<div class="dim">Ẩn gói mẫu chưa bán lần nào: ${c.pk_hide.map(esc).join(', ')} (vào Gói tập bật lại được)</div>` : ''}
+    <div class="tblwrap" style="margin-top:6px"><table>
+      <thead><tr><th>Gói</th><th>Mục</th><th>Số ngày</th><th>Giá</th><th></th></tr></thead>
+      <tbody>${c.packages.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.grp || ten[r.kind])}</td>
+        <td>${r.days || 'gõ lúc bán'}</td><td>${r.price ? dong(r.price) : '—'}</td><td>${moi(r)}</td></tr>`).join('')}</tbody>
+    </table></div>
+    <b style="display:block;margin-top:12px">Hàng hoá — ${c.saved ? 'đã nhập' : 'sẽ nhập'}: ${c.pr_add} món mới · ${c.pr_upd} món sửa giá + tồn kho</b>
+    <div class="tblwrap" style="margin-top:6px"><table>
+      <thead><tr><th>Món</th><th>Mục</th><th>Giá bán</th><th>Tồn kho</th><th></th></tr></thead>
+      <tbody>${c.products.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.category)}</td><td>${dong(r.price)}</td>
+        <td>${r.stock}${r.old_stock !== null && r.old_stock !== r.stock ? ` <span class="dim">(đang ${r.old_stock})</span>` : ''}</td><td>${moi(r)}</td></tr>`).join('')}</tbody>
+    </table></div>
+    <div class="dim" style="margin-top:4px">Món hết hàng (tồn 0) không bắt đếm lúc giao ca; nhập hàng về thì bật lại ở màn Hàng hoá.</div>
   </div>`;
 },
 
@@ -2786,7 +2817,7 @@ Object.assign(App, {
         this.pg = {err: 'File này không phải file nhập piGym.'};
         return this.render();
       }
-      this.pg = {members: d.members, made: d.made};
+      this.pg = {members: d.members, made: d.made, packages: d.packages || [], products: d.products || []};
       this.chayPigym(true);
     });
   },
@@ -2798,6 +2829,12 @@ Object.assign(App, {
     const pg = this.pg, ds = pg.members, n = 500;
     const kq = {add: 0, merge: 0, skip: 0, ms: 0, active: 0, rows: [], saved: !xem};
     try{
+      if ((pg.packages || []).length + (pg.products || []).length && !(pg.cat && (pg.cat.done || pg.cat.saved))){
+        pg.busy = xem ? 'Đang đọc thử gói tập và hàng hoá…' : 'Đang nhập gói tập và hàng hoá…';
+        pg.kq = null; this.render();
+        pg.cat = await API.call('pigym_catalog', {packages: pg.packages, products: pg.products, preview: xem});
+        if (!xem){ this.data.packs = null; this.data.goods = null; }
+      }
       for (let i = 0; i < ds.length; i += n){
         pg.busy = `${xem ? 'Đang đọc thử' : 'Đang nhập'}… ${Math.min(i + n, ds.length)}/${ds.length} khách`;
         pg.kq = null; this.render();
