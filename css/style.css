@@ -916,3 +916,19 @@ details.hd>p,details.hd>div{color:var(--tx3);font-size:13px;margin:6px 0 0;line-
   .goirow .nho2 input[data-k="days"]{width:78px}
   .goirow .dunglb label{font-size:12px}
 }
+
+/* Két: xem theo giờ / theo mục */
+.seg.ketxem{margin-bottom:10px}
+.seg.ketxem button{padding:7px 10px;font-size:13px}
+.ketmuc{margin-bottom:14px}
+.ketmuchead{display:flex;align-items:center;gap:8px;padding:2px 4px 6px;font-size:14px}
+.ketmucck{font-size:12px;margin:-4px 4px 6px}
+/* Chốt ca: đối chiếu piGym */
+.pgdong{gap:10px}
+.pgdong.khop{background:rgba(61,220,151,.06)}
+.nutpg{flex:none;border:1px solid var(--line);background:var(--bg3);color:var(--tx2);border-radius:10px;padding:8px 10px;
+       font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer}
+.nutpg.on{border-color:var(--ok);color:var(--ok);background:rgba(61,220,151,.1)}
+#gcPgLech{font-size:14px;line-height:1.45;margin-top:8px}
+#gcPgLech .am{color:var(--warn);font-weight:700}
+#gcPgLech .khop{color:var(--ok);font-weight:700}

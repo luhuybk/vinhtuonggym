@@ -181,6 +181,12 @@ function shMigrate(PDO $pdo): void {
   shAddColumn($pdo, 'sales',        'member_id',     'INTEGER');
   shAddColumn($pdo, 'members',      'pg_id',         'INTEGER NOT NULL DEFAULT 0');   // mã khách bên piGym, nếu nhập từ đó
   shAddColumn($pdo, 'packages',     'new_only',      'INTEGER NOT NULL DEFAULT 0');   // giá khuyến mãi chỉ cho khách đăng ký lần đầu
+  /* Chốt ca đối chiếu với piGym (máy vân tay cũ vẫn chạy song song): số lượt
+     đăng ký piGym ghi trong ca, số app ghi, và từng gói đã thấy bên piGym chưa.
+     -1 = lần chốt trước khi có bước này. */
+  shAddColumn($pdo, 'shift_closes', 'pg_count',      'INTEGER NOT NULL DEFAULT -1');
+  shAddColumn($pdo, 'shift_closes', 'pg_app',        'INTEGER NOT NULL DEFAULT -1');
+  shAddColumn($pdo, 'memberships',  'pg_ok',         'INTEGER NOT NULL DEFAULT 0');
   $pdo->exec('CREATE INDEX IF NOT EXISTS idx_mem_pg ON members(pg_id)');
   shAddColumn($pdo, 'member_cards', 'via',           "TEXT NOT NULL DEFAULT 'app'");   // app | zalo
   shAddColumn($pdo, 'shift_closes', 'debt_cash',     'INTEGER NOT NULL DEFAULT 0');

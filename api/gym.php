@@ -318,6 +318,23 @@ function gLanDem(array $c): array {
   ];
 }
 
+/* Gói / dịch vụ đăng ký trong ca đang mở — để lúc chốt đối chiếu với piGym
+   (lễ tân phải nhập cả hai bên, hay quên một bên). Gồm cả dịch vụ miễn phí
+   (tặng ngày, bảo lưu): không qua két (close_id = 0) nhưng piGym vẫn phải có,
+   không thì máy vân tay không cho khách vào. */
+function gGoiTrongCa(int $tu): array {
+  $st = db()->prepare("SELECT m.id, mb.name member, m.package_name, m.kind, m.price, m.method, m.created_at, e.name who
+                         FROM memberships m JOIN members mb ON mb.id = m.member_id
+                         LEFT JOIN employees e ON e.id = m.employee_id
+                        WHERE m.close_id IS NULL OR (m.close_id = 0 AND m.method <> 'import' AND m.created_at >= ?)
+                        ORDER BY m.created_at");
+  $st->execute([$tu]);
+  return array_map(function ($r) {
+    return ['id' => (int)$r['id'], 'member' => $r['member'], 'package' => $r['package_name'], 'kind' => $r['kind'],
+            'price' => (int)$r['price'], 'method' => $r['method'], 'at' => (int)$r['created_at'], 'who' => $r['who']];
+  }, $st->fetchAll());
+}
+
 /* Các khoản trong một lần chốt (hoặc két đang mở khi $closeId = null),
    mới nhất lên đầu. */
 function gDrawerItems(?int $closeId, array $u): array {
@@ -336,7 +353,7 @@ function gDrawerItems(?int $closeId, array $u): array {
              'member_id' => $r['member_id'] !== null ? (int)$r['member_id'] : null,
              'can_del' => $ql];
 
-  $sql = "SELECT m.id, m.price, m.method, m.created_at, m.employee_id, m.close_id, m.package_name,
+  $sql = "SELECT m.id, m.price, m.method, m.created_at, m.employee_id, m.close_id, m.package_name, m.pg_ok,
                  m.member_id, mb.name member, e.name who
             FROM memberships m JOIN members mb ON mb.id = m.member_id
             LEFT JOIN employees e ON e.id = m.employee_id WHERE m.$dk";
@@ -344,7 +361,7 @@ function gDrawerItems(?int $closeId, array $u): array {
     $ra[] = ['type' => 'member', 'id' => (int)$r['id'], 'amount' => (int)$r['price'],
              'method' => $r['method'], 'at' => (int)$r['created_at'], 'who' => $r['who'],
              'what' => $r['member'] . ' · ' . $r['package_name'], 'member_id' => (int)$r['member_id'],
-             'can_del' => $ql];
+             'pg_ok' => (int)$r['pg_ok'], 'can_del' => $ql];
 
   $sql = "SELECT x.id, x.amount, x.reason, x.created_at, x.employee_id, x.close_id, e.name who
             FROM expenses x LEFT JOIN employees e ON e.id = x.employee_id WHERE x.$dk";
@@ -1636,7 +1653,9 @@ case 'expense_del': {
 
 case 'drawer': {
   $u = shRequireUser();
-  out(['ok' => true, 'drawer' => gDrawer(), 'items' => array_slice(gDrawerItems(null, $u), 0, 150),
+  $d = gDrawer();
+  out(['ok' => true, 'drawer' => $d, 'items' => array_slice(gDrawerItems(null, $u), 0, 150),
+       'pigym' => gGoiTrongCa((int)$d['opened_at']),
        'count_items' => gDoCanDem(), 'shifts' => gCaList(), 'now' => time(),
        'on_duty' => gDangLam(), 'test_until' => gCheDoThu()]);
 }
@@ -1761,6 +1780,15 @@ case 'drawer_close': {
                    inp('mid') ? 1 : 0, trim((string)inp('note', '')),
                    $d['debt_cash'], $d['debt_transfer'], $d['debt_sale']]);
     $cid = (int)$pdo->lastInsertId();
+    /* Đối chiếu piGym: gói nào lễ tân đã thấy bên piGym thì đánh dấu; số
+       lượt piGym ghi trong ca để chủ so với số app ghi. */
+    $dsPg = gGoiTrongCa((int)$d['opened_at']);
+    $daThay = array_map('intval', is_array(inp('pg_ok')) ? inp('pg_ok') : []);
+    $danh = $pdo->prepare('UPDATE memberships SET pg_ok = 1 WHERE id = ?');
+    foreach ($dsPg as $r) if (in_array($r['id'], $daThay, true)) $danh->execute([$r['id']]);
+    $pgSo = inp('pg_count');
+    $pdo->prepare('UPDATE shift_closes SET pg_count = ?, pg_app = ? WHERE id = ?')
+        ->execute([$pgSo === null || $pgSo === '' || !is_numeric($pgSo) ? -1 : max(0, (int)$pgSo), count($dsPg), $cid]);
     foreach (['sales', 'memberships', 'expenses', 'shift_checks', 'debt_payments'] as $b)
       $pdo->exec("UPDATE $b SET close_id = $cid WHERE close_id IS NULL");
     /* Biên bản đếm hàng lúc chốt — gắn thẳng vào lần chốt này. */

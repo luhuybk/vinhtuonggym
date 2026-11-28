@@ -947,24 +947,51 @@ demNhanh(to, phaiCo, nhan, mo){
   </details>`;
 },
 
-/* Danh sách các khoản trong một két — dùng ở quầy và ở biên bản chốt. */
-dsKet(items, xoaDuoc){
+/* Danh sách các khoản trong một két — dùng ở quầy và ở biên bản chốt.
+   Hai cách xem: theo giờ (mới nhất trên cùng) hoặc theo mục (bán hàng, gói
+   tập, trả nợ, chi — mỗi mục có tổng). pg = biên bản đã đối chiếu piGym:
+   gói nào lễ tân chưa thấy bên piGym thì gắn cờ. */
+dsKet(items, xoaDuoc, pg){
   if (!items.length) return '<div class="list"><div class="item"><span class="muted">Chưa có khoản nào.</span></div></div>';
+  if (App.ketXem === undefined){ try{ App.ketXem = localStorage.getItem('ketXem') || 'gio'; }catch(e){ App.ketXem = 'gio'; } }
+  const theoMuc = App.ketXem === 'muc';
+  const nut = `<div class="seg ketxem">
+      <button data-act="ketXem" data-v="gio" class="${theoMuc ? '' : 'on'}">🕒 Theo giờ</button>
+      <button data-act="ketXem" data-v="muc" class="${theoMuc ? 'on' : ''}">🗂 Theo mục</button></div>`;
   const loai = {sale: '🥤', member: '🎫', expense: '−', check: '🔁', debtpay: '📒'};
   const tien = r => r.method === 'debt' && r.type === 'sale'
     ? `<span class="tienkh ghino">${dong(r.amount)}<i>chưa thu</i></span>`
     : r.type === 'check'
     ? (r.amount ? `<span class="tienkh ${r.amount < 0 ? 'am' : ''}">${r.amount > 0 ? '+' : '−'}${dong(Math.abs(r.amount))}</span>` : '')
     : `<span class="tienkh ${r.amount < 0 ? 'am' : ''}">${r.amount < 0 ? '−' + dong(-r.amount) : dong(r.amount)}</span>`;
-  return `<div class="list">${items.map(r => `<div class="item${r.type === 'check' ? ' nhanca' : ''}">
+  const dong1 = r => `<div class="item${r.type === 'check' ? ' nhanca' : ''}">
       <span class="loai">${loai[r.type]}</span>
       <div class="grow">
         <b>${esc(r.what)}</b>
-        <div class="dim">${gioPhut(r.at)} · ${esc(r.who || '')}${r.type === 'sale' || r.type === 'member' || r.type === 'debtpay' ? ' · ' + PT[r.method] : ''}</div>
+        <div class="dim">${gioPhut(r.at)} · ${esc(r.who || '')}${r.type === 'sale' || r.type === 'member' || r.type === 'debtpay' ? ' · ' + PT[r.method] : ''}
+          ${pg && r.type === 'member' && !r.pg_ok ? '<span class="badge warn">chưa thấy trên piGym</span>' : ''}</div>
       </div>
       ${tien(r)}
       ${xoaDuoc && r.can_del ? `<button class="xoa" data-act="ketXoa" data-type="${r.type}" data-id="${r.id}" title="Huỷ khoản này">×</button>` : ''}
-    </div>`).join('')}</div>`;
+    </div>`;
+  if (!theoMuc) return nut + `<div class="list">${items.map(dong1).join('')}</div>`;
+  const MUC = [['sale', '🥤 Bán hàng'], ['member', '🎫 Gói tập & dịch vụ'], ['debtpay', '📒 Khách trả nợ'],
+               ['expense', '− Chi'], ['check', '🔁 Nhận ca']];
+  return nut + MUC.map(([t, ten]) => {
+    const ds = items.filter(r => r.type === t);
+    if (!ds.length) return '';
+    /* Tổng của mục: tiền thật vào / ra két (đơn ghi nợ chưa thu thì không cộng). */
+    const thu = ds.filter(r => !(r.type === 'sale' && r.method === 'debt'));
+    const tong = thu.reduce((a, r) => a + r.amount, 0);
+    const ck = thu.filter(r => r.method === 'transfer').reduce((a, r) => a + r.amount, 0);
+    return `<div class="ketmuc">
+      <div class="ketmuchead"><b class="grow">${ten} <span class="dim">· ${ds.length}</span></b>
+        ${t === 'check' ? '' : `<span class="tienkh ${tong < 0 ? 'am' : ''}">${tong < 0 ? '−' + dong(-tong) : dong(tong)}</span>`}</div>
+      ${ck && t !== 'expense' ? `<div class="dim ketmucck">trong đó chuyển khoản ${dong(ck)} · tiền mặt ${dong(tong - ck)}</div>` : ''}
+      ${ds.length > thu.length ? `<div class="dim ketmucck">ghi nợ chưa thu ${dong(ds.filter(r => !thu.includes(r)).reduce((a, r) => a + r.amount, 0))} (không tính vào tổng)</div>` : ''}
+      <div class="list">${ds.map(dong1).join('')}</div>
+    </div>`;
+  }).join('');
 },
 
 noDs(rows){
@@ -1041,8 +1068,15 @@ giaoCa(d, gc){
       <button class="btn pri" data-act="reload">Tải lại</button></div>
   </div>`;
   const hang = d.count_items || [];
-  const buoc = hang.length ? [[1, 'Tiền mặt'], [2, 'Hàng & đồ dùng'], [3, 'Xác nhận']] : [[1, 'Tiền mặt'], [3, 'Xác nhận']];
+  const buoc = Views.buocGiaoCa(d, gc);
+  const sau = n => (buoc.find(([m]) => m > n) || [4])[0];
+  const truoc = n => (buoc.filter(([m]) => m < n).pop() || [1])[0];
+  const tenBuoc = n => ({2: 'đếm hàng', 3: 'đối chiếu piGym', 4: 'xác nhận'})[n];
   const s = gc.step;
+  const pgDs = d.pigym || [];
+  const pgThieu = pgDs.filter(r => !gc.pg[r.id]);
+  const pgSo = (gc.pgSo || '').trim();
+  const pgLech = !mo && pgSo !== '' && Number(pgSo) !== pgDs.length;
   const dem = doiTien(gc.dem);
   const lech = dem - k.expected_cash;
   const dsLech = hang.filter(p => gc.hang[p.id] !== undefined && gc.hang[p.id] !== '' && Number(gc.hang[p.id]) !== p.stock);
@@ -1075,7 +1109,7 @@ giaoCa(d, gc){
         <input id="gcDem" class="sotien" inputmode="numeric" value="${esc(gc.dem || '')}" placeholder="gõ 480 là 480.000đ"></div>
       <div id="gcLech" class="lech"></div>
     </div>
-    <button class="btn pri" data-act="gcStep" data-s="${hang.length ? 2 : 3}">Tiếp: ${hang.length ? 'đếm hàng' : 'xác nhận'} ›</button>`;
+    <button class="btn pri" data-act="gcStep" data-s="${sau(1)}">Tiếp: ${tenBuoc(sau(1))} ›</button>`;
 
   if (s === 2){
     const nhom = {};
@@ -1101,12 +1135,41 @@ giaoCa(d, gc){
       <div class="row" style="flex-wrap:wrap">
         <button class="btn ghost nho" data-act="gcStep" data-s="1">‹ Lại</button>
         <button class="btn ghost nho" data-act="gcKhopHet">Còn lại đều khớp</button>
-        <button class="btn pri grow" data-act="gcStep" data-s="3" id="gcTiep">Tiếp: xác nhận ›${conLai ? ` <i class="con">còn ${conLai}</i>` : ''}</button>
+        <button class="btn pri grow" data-act="gcStep" data-s="${sau(2)}" id="gcTiep">Tiếp: ${tenBuoc(sau(2))} ›${conLai ? ` <i class="con">còn ${conLai}</i>` : ''}</button>
       </div>`;
   }
 
+  /* Đối chiếu piGym: máy vân tay cũ vẫn chạy song song, lễ tân phải nhập
+     gói ở cả hai bên — hay quên một bên. Chiều app → piGym: tích từng gói
+     đã thấy bên piGym. Chiều piGym → app: gõ số lượt piGym ghi trong ca. */
   if (s === 3){
-    const can = lech !== 0 || dsLech.length;
+    const LOAI = {goi: '', baoluu: 'bảo lưu', congngay: 'cộng ngày'};
+    than = `
+      <p class="dim" style="margin:0 0 10px">Mở <b>piGym</b>, xem các lượt đăng ký / gia hạn từ lúc nhận ca tới giờ.
+        Gói nào dưới đây đã có bên piGym thì bấm <b>✓</b>. Chưa có thì nhập vào piGym trước rồi mới tích.</p>
+      <div class="card grp" style="margin-bottom:12px">
+        <div class="row grphead"><b class="grow">App ghi trong ca: ${pgDs.length} lượt</b>
+          ${pgDs.length ? `<span class="dim">${pgDs.length - pgThieu.length}/${pgDs.length} đã thấy</span>` : ''}</div>
+        <div class="list">${pgDs.length ? pgDs.map(r => `<div class="item pgdong ${gc.pg[r.id] ? 'khop' : ''}">
+            <div class="grow"><b>${esc(r.member)}</b>
+              <div class="dim">${esc(r.package)}${LOAI[r.kind] ? ' · ' + LOAI[r.kind] : ''} · ${r.price ? dong(r.price) + ' · ' + PT[r.method] : 'miễn phí'} · ${gioPhut(r.at)} · ${esc(r.who || '')}</div></div>
+            <button class="nutpg ${gc.pg[r.id] ? 'on' : ''}" data-act="pgTich" data-id="${r.id}">${gc.pg[r.id] ? '✓ Có trên piGym' : 'Chưa tích'}</button>
+          </div>`).join('') : '<div class="item"><span class="muted">Ca này app chưa ghi gói nào.</span></div>'}</div>
+      </div>
+      <div class="card">
+        <div class="field" style="margin:0"><label>piGym ghi bao nhiêu lượt đăng ký / gia hạn trong ca?</label>
+          <input id="gcPgSo" class="sotien" inputmode="numeric" value="${esc(gc.pgSo || '')}" placeholder="đếm trên piGym rồi gõ số"></div>
+        <div id="gcPgLech" class="lech">${Views.pgLechTxt(pgSo, pgDs.length)}</div>
+      </div>
+      <div class="row" style="flex-wrap:wrap">
+        <button class="btn ghost nho" data-act="gcStep" data-s="${truoc(3)}">‹ Lại</button>
+        ${pgThieu.length > 1 ? '<button class="btn ghost nho" data-act="pgTichHet">Tích hết — đều có trên piGym</button>' : ''}
+        <button class="btn pri grow" data-act="gcStep" data-s="4">Tiếp: xác nhận ›${pgThieu.length ? ` <i class="con">còn ${pgThieu.length}</i>` : ''}</button>
+      </div>`;
+  }
+
+  if (s === 4){
+    const can = lech !== 0 || dsLech.length || pgLech || (!mo && pgThieu.length);
     than = `
       <div class="card kebang">
         <div class="kdong"><span>Tiền mặt phải có</span><b>${dong(k.expected_cash)}</b></div>
@@ -1120,6 +1183,12 @@ giaoCa(d, gc){
           (${Number(gc.hang[p.id]) - p.stock > 0 ? '+' : ''}${Number(gc.hang[p.id]) - p.stock})</b></div>`).join('')}
       </div>` : ''}
       ${mo ? '' : `<div class="card kebang">
+        <div class="kdong tong"><span>Đối chiếu piGym</span>${!pgLech && !pgThieu.length
+          ? '<span class="badge on">Khớp ✓</span>' : '<span class="badge warn">Có lệch</span>'}</div>
+        <div class="kdong"><span>piGym ghi · app ghi</span><b>${esc(pgSo)} · ${pgDs.length} lượt</b></div>
+        ${pgThieu.map(r => `<div class="kdong"><span>${esc(r.member)} · ${esc(r.package)}</span><b>chưa thấy trên piGym</b></div>`).join('')}
+      </div>
+      <div class="card kebang">
         <div class="kdong tong"><span>Để lại hết trong két</span><b>${dong(dem)}</b></div>
         <p class="dim" style="margin:6px 0 0">${gc.mid ? 'Người làm tiếp nhận ca, đếm lại đúng số này.'
           : caCuoi ? 'Cuối ngày quản lý đếm két, rút tiền và để lại tiền mặc định cho sáng mai.'
@@ -1128,13 +1197,13 @@ giaoCa(d, gc){
       <div class="card">
         <div class="field" style="margin:0"><label>Ghi chú ${can ? '<b style="color:var(--warn)">— có lệch, ghi lý do</b>' : '<span class="dim">(không bắt buộc)</span>'}</label>
           <input id="gcNote" value="${esc(gc.note || '')}" autocomplete="off"
-                 placeholder="${can ? (mo ? 'ví dụ: ca sáng báo đã đưa chủ 50k' : 'ví dụ: thối nhầm, khách nợ…') : ''}"></div>
+                 placeholder="${can ? (mo ? 'ví dụ: ca sáng báo đã đưa chủ 50k' : pgLech || pgThieu.length ? 'ví dụ: piGym có khách X chưa nhập app…' : 'ví dụ: thối nhầm, khách nợ…') : ''}"></div>
       </div>
       <p class="dim" style="margin:0 0 10px">${mo
         ? 'Nhận ca xong, số đếm được thành số đầu ca của bạn. Lệch (nếu có) được ghi vào biên bản giao ca, không tính cho ca của bạn.'
         : 'Chốt xong, mọi khoản trong ca được khoá vào biên bản; ca sau bắt đầu từ số tiền để lại và số hàng vừa đếm.'}</p>
       <div class="row">
-        <button class="btn ghost nho" data-act="gcStep" data-s="${hang.length ? 2 : 1}">‹ Lại</button>
+        <button class="btn ghost nho" data-act="gcStep" data-s="${truoc(4)}">‹ Lại</button>
         <button class="btn pri grow" data-act="gcLuu" id="gcBtn">${mo ? 'Xác nhận nhận ca' : gc.mid ? 'Bàn giao ca' : 'Chốt ca'}</button>
       </div>`;
   }
@@ -1165,6 +1234,27 @@ giaoCa(d, gc){
     <div class="buoc">${buoc.map(([n, t], i) => `<span class="${n === s ? 'on' : n < s ? 'xong' : ''}"><i>${i + 1}</i>${t}</span>`).join('')}</div>
     ${than}
   </div>`;
+},
+
+/* Các bước của màn nhận / chốt ca. Chốt (và bàn giao) có thêm bước đối
+   chiếu piGym; nhận ca thì không. */
+buocGiaoCa(d, gc){
+  const b = [[1, 'Tiền mặt']];
+  if ((d.count_items || []).length) b.push([2, 'Hàng & đồ dùng']);
+  if (gc.mode !== 'open') b.push([3, 'piGym']);
+  b.push([4, 'Xác nhận']);
+  return b;
+},
+
+pgLechTxt(so, app){
+  if (so === '') return '';
+  const n = Number(so);
+  if (!Number.isFinite(n) || n < 0) return '<span class="am">Gõ một con số.</span>';
+  if (n === app) return '<span class="khop">✓ Khớp — piGym và app đều ' + app + ' lượt</span>';
+  return n > app
+    ? `<span class="am">piGym nhiều hơn app ${n - app} lượt</span> — có khách đăng ký bên piGym mà quên nhập app.
+       Vào <b>Hội viên</b> đăng ký bổ sung (hoặc ghi lý do ở bước sau).`
+    : `<span class="am">App nhiều hơn piGym ${app - n} lượt</span> — xem gói nào ở trên chưa có bên piGym rồi nhập vào piGym.`;
 },
 
 /* Ô đếm theo từng loại tờ — nhận / chốt ca và rút két dùng chung. */
@@ -1347,8 +1437,15 @@ closeView(d){
       ${!chot && c.note ? `<p class="dim" style="margin:6px 0">Ghi chú: ${esc(c.note)}</p>` : ''}
     </div>
 
+    ${c.pg_count >= 0 ? `<h3 class="muc">4 · Đối chiếu piGym</h3>
+    <div class="card kebang">
+      <div class="kdong tong"><span>piGym ghi · app ghi</span>${c.pg_count === c.pg_app && !d.items.some(r => r.type === 'member' && !r.pg_ok)
+        ? `<span class="badge on">Khớp ✓ ${c.pg_app} lượt</span>` : `<span class="badge warn">piGym ${c.pg_count} · app ${c.pg_app}</span>`}</div>
+      ${d.items.filter(r => r.type === 'member' && !r.pg_ok).map(r => `<div class="kdong"><span>${esc(r.what)}</span><b>chưa thấy trên piGym</b></div>`).join('')}
+    </div>` : ''}
+
     <h3 class="muc">Các khoản trong ca</h3>
-    ${Views.dsKet(d.items, false)}
+    ${Views.dsKet(d.items, false, c.pg_count >= 0)}
   </div>`}`;
 },
 
@@ -2117,6 +2214,14 @@ Object.assign(App, {
       gc.hang[i.dataset.id] = i.value;
       this.toDongDem(i.closest('.demdong'));
     }));
+
+    /* Bước 3: số lượt piGym — gõ tới đâu so với app tới đó. */
+    const pg = document.getElementById('gcPgSo');
+    if (pg) pg.addEventListener('input', () => {
+      pg.value = pg.value.replace(/\D/g, '');
+      gc.pgSo = pg.value;
+      document.getElementById('gcPgLech').innerHTML = Views.pgLechTxt(pg.value.trim(), (this.data.pos.pigym || []).length);
+    });
   },
 
   /* Ô đếm tiền (dùng ở nhận / chốt ca và rút két). Đếm theo tờ thì cộng dồn
@@ -2271,6 +2376,8 @@ Object.assign(App, {
     if (de) gc.de = de.value;
     const note = document.getElementById('gcNote');
     if (note) gc.note = note.value;
+    const pgSo = document.getElementById('gcPgSo');
+    if (pgSo) gc.pgSo = pgSo.value;
   },
 
   sangBuoc(s){
@@ -2284,6 +2391,10 @@ Object.assign(App, {
         const con = (this.data.pos.count_items || []).filter(x => gc.hang[x.id] === undefined || gc.hang[x.id] === '');
         if (con.length) return toast(`Còn ${con.length} món chưa đếm: ${con.slice(0, 3).map(x => x.name).join(', ')}${con.length > 3 ? '…' : ''}`, 'warn');
       }
+      if (gc.step === 3){
+        const so = (gc.pgSo || '').trim();
+        if (so === '' || !/^\d+$/.test(so)) return toast('Gõ số lượt đăng ký piGym ghi trong ca (không có thì gõ 0)', 'warn');
+      }
     }
     gc.step = s;
     this.veGiaoCa();
@@ -2295,7 +2406,9 @@ Object.assign(App, {
     const gc = this.gc, k = this.data.pos.drawer;
     const dem = doiTien(gc.dem);
     const hang = this.data.pos.count_items || [];
-    const coLech = dem !== k.expected_cash || hang.some(p => Number(gc.hang[p.id]) !== p.stock);
+    const pgDs = this.data.pos.pigym || [];
+    const pgLech = gc.mode !== 'open' && (Number(gc.pgSo) !== pgDs.length || pgDs.some(r => !gc.pg[r.id]));
+    const coLech = dem !== k.expected_cash || hang.some(p => Number(gc.hang[p.id]) !== p.stock) || pgLech;
     if (coLech && !(gc.note || '').trim()) return toast('Có lệch — ghi lý do vào ô ghi chú rồi mới xác nhận', 'warn');
     if (!this.hoiLai(el, 'Chắc chắn? Bấm lần nữa', gc.mode === 'open' ? 'Xác nhận nhận ca' : gc.mid ? 'Bàn giao ca' : 'Chốt ca')) return;
     el.disabled = true;
@@ -2305,7 +2418,8 @@ Object.assign(App, {
         ? await API.call('shift_open', {shift_id: gc.ca, cash_counted: dem, expected_cash: k.expected_cash, items, note: gc.note,
                                         employee_id: gc.nguoi || undefined})
         : await API.call('drawer_close', {shift_id: gc.ca, counted_cash: dem,
-            expected_cash: k.expected_cash, items, note: gc.note, mid: gc.mid ? 1 : 0, employee_id: gc.nguoi || undefined});
+            expected_cash: k.expected_cash, items, note: gc.note, mid: gc.mid ? 1 : 0, employee_id: gc.nguoi || undefined,
+            pg_count: Number(gc.pgSo), pg_ok: pgDs.filter(r => gc.pg[r.id]).map(r => r.id)});
       this.gcRes.who = (dsNguoi(this.data.pos, gc).find(x => x.id === gc.nguoi) || {}).name || '';
       this.gc = null;
       this.xoaDemTien();
@@ -2633,7 +2747,7 @@ Object.assign(App, {
         if (!tongTo(this.demTo)) return toast('Đếm vài loại tờ trước đã', 'warn');
         const nhan = !!this.data.pos.drawer.received;
         const sd = this.gcTuDem();
-        this.gc = {mode: nhan ? 'close' : 'open', step: 1, ca: 0, dem: sd.dem, de: '', note: '', to: sd.to, hang: {}, mid: false};
+        this.gc = {mode: nhan ? 'close' : 'open', step: 1, ca: 0, dem: sd.dem, de: '', note: '', to: sd.to, hang: {}, pg: {}, pgSo: '', mid: false};
         this.go('giaoca');
       },
 
@@ -2686,7 +2800,7 @@ Object.assign(App, {
       /* giao ca */
       gcMo: () => {
         const sd = this.gcTuDem();
-        this.gc = {mode: el.dataset.m, step: 1, ca: 0, dem: sd.dem, de: '', note: '', to: sd.to, hang: {}, mid: el.dataset.mid === '1'};
+        this.gc = {mode: el.dataset.m, step: 1, ca: 0, dem: sd.dem, de: '', note: '', to: sd.to, hang: {}, pg: {}, pgSo: '', mid: el.dataset.mid === '1'};
         this.go('giaoca');
       },
       gcCa: () => {
@@ -2727,6 +2841,21 @@ Object.assign(App, {
         de.dispatchEvent(new Event('input'));
       },
       rutLuu: () => this.luuRutKet(el),
+      pgTich: () => {
+        this.docGiaoCa();
+        this.gc.pg[id] = !this.gc.pg[id];
+        this.veGiaoCa();
+      },
+      pgTichHet: () => {
+        this.docGiaoCa();
+        (this.data.pos.pigym || []).forEach(r => { this.gc.pg[r.id] = true; });
+        this.veGiaoCa();
+      },
+      ketXem: () => {
+        this.ketXem = el.dataset.v === 'muc' ? 'muc' : 'gio';
+        try{ localStorage.setItem('ketXem', this.ketXem); }catch(e){}
+        this.render();
+      },
       gcKhop: () => {
         const p = (this.data.pos.count_items || []).find(x => x.id === id);
         const row = el.closest('.demdong');
