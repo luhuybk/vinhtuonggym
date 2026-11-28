@@ -947,3 +947,8 @@ details.quayma input{font-size:22px;letter-spacing:6px;text-align:center;min-wid
 details.quayout{margin-top:6px;padding:12px 14px}
 .quaymabox{margin-top:14px}
 .quaymaso{font-size:40px;font-weight:800;letter-spacing:8px;color:var(--acc);margin:6px 0;font-variant-numeric:tabular-nums}
+
+/* Thiết bị đang đăng nhập */
+.maybox{margin-top:14px}
+.maydong{gap:10px}
+.mayla{color:var(--bad);font-weight:700}

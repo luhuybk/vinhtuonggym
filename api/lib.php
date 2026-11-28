@@ -192,6 +192,10 @@ function shMigrate(PDO $pdo): void {
      danh sách nhưng còn lịch sử (chấm công, bán hàng…) nên giữ lại dòng. */
   shAddColumn($pdo, 'employees',    'seniority',     'REAL NOT NULL DEFAULT 0');
   shAddColumn($pdo, 'employees',    'deleted',       'INTEGER NOT NULL DEFAULT 0');
+  /* Thiết bị đăng nhập: địa chỉ mạng + cách vào (mật khẩu / mã máy quầy) —
+     để chủ xem tài khoản nào đang mở trên máy nào, lạ thì đá ra. */
+  shAddColumn($pdo, 'sessions',     'ip',            "TEXT NOT NULL DEFAULT ''");
+  shAddColumn($pdo, 'sessions',     'via',           "TEXT NOT NULL DEFAULT ''");
   $pdo->exec('CREATE INDEX IF NOT EXISTS idx_mem_pg ON members(pg_id)');
   shAddColumn($pdo, 'member_cards', 'via',           "TEXT NOT NULL DEFAULT 'app'");   // app | zalo
   shAddColumn($pdo, 'shift_closes', 'debt_cash',     'INTEGER NOT NULL DEFAULT 0');
@@ -498,14 +502,14 @@ function shClientIp(): string {
 
 /* Token gửi cho máy người dùng là bản gốc, thứ lưu lại là bản băm —
    lộ file CSDL cũng không mạo danh ai được. */
-function shNewSession(int $employeeId): string {
+function shNewSession(int $employeeId, string $via = 'pass'): string {
   $token = bin2hex(random_bytes(32));
   $now   = time();
-  db()->prepare('INSERT INTO sessions (token_hash, employee_id, created_at, last_seen, user_agent)
-                 VALUES (?,?,?,?,?)')
+  db()->prepare('INSERT INTO sessions (token_hash, employee_id, created_at, last_seen, user_agent, ip, via)
+                 VALUES (?,?,?,?,?,?,?)')
       ->execute([
         hash('sha256', $token), $employeeId, $now, $now,
-        substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200),
+        substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200), shClientIp(), $via,
       ]);
   return $token;
 }

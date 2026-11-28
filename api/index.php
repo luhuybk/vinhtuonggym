@@ -81,6 +81,22 @@ case 'login': {
     out(['ok' => false, 'error' => 'Sai mật khẩu. Quên thì nhờ quản lý đặt lại giúp.'], 401);
   }
 
+  /* Máy quầy chỉ một thiết bị. Đang có máy đăng nhập rồi thì mật khẩu cũng
+     không mở thêm được máy thứ hai — lộ mật khẩu ra ngoài cũng vô ích. Muốn
+     chuyển máy: chủ / quản lý tạo mã (máy cũ tự văng ra), hoặc đăng xuất
+     thiết bị cũ ở mục Nhân viên. */
+  if ($emp['role'] === 'counter') {
+    $st = db()->prepare('SELECT last_seen FROM sessions WHERE employee_id = ? ORDER BY last_seen DESC LIMIT 1');
+    $st->execute([(int)$emp['id']]);
+    $cuoi = $st->fetchColumn();
+    if ($cuoi !== false) {
+      shAudit((int)$emp['id'], 'login_blocked', 'máy quầy đã đăng nhập ở thiết bị khác — chặn mật khẩu từ ' . shClientIp());
+      out(['ok' => false, 'code' => 'counter_busy',
+           'error' => 'Máy quầy đang đăng nhập trên một thiết bị khác (dùng lần cuối ' . date('H:i d/m', (int)$cuoi) . '). '
+                    . 'Mỗi lúc chỉ một máy. Cần chuyển máy thì nhờ chủ / quản lý tạo mã đăng nhập.'], 409);
+    }
+  }
+
   shClearLoginFails($phone);
   $token = shNewSession((int)$emp['id']);
   shAudit((int)$emp['id'], 'login');
@@ -154,8 +170,12 @@ case 'counter_code_login': {
   $emp = $st->fetch();
   if (!$emp) out(['ok' => false, 'error' => 'Tài khoản máy quầy không còn dùng được.'], 401);
   shClearLoginFails('ma-may-quay');
-  $token = shNewSession((int)$emp['id']);
-  shAudit((int)$emp['id'], 'login', 'bằng mã máy quầy');
+  /* Một thiết bị: vào bằng mã thì máy cũ (nếu còn) văng ra. Nhân viên lấy mã
+     mở trên điện thoại riêng thì máy tính ở quầy bị đăng xuất ngay — lộ ra
+     liền, và chủ thấy thiết bị lạ ở mục Nhân viên. */
+  db()->prepare('DELETE FROM sessions WHERE employee_id = ?')->execute([(int)$emp['id']]);
+  $token = shNewSession((int)$emp['id'], 'code');
+  shAudit((int)$emp['id'], 'login', 'bằng mã máy quầy · ' . shClientIp() . ' · ' . substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 80));
   out(['ok' => true, 'token' => $token, 'user' => ['id' => (int)$emp['id'], 'name' => $emp['name'], 'role' => $emp['role']]]);
 }
 
@@ -1466,8 +1486,13 @@ case 'employees': {
   foreach (db()->query('SELECT * FROM employee_departments')->fetchAll() as $r)
     $theoNguoi[(int)$r['employee_id']][] = (int)$r['department_id'];
 
+  $soMay = [];
+  foreach (db()->query('SELECT employee_id, COUNT(*) n FROM sessions GROUP BY employee_id')->fetchAll() as $r)
+    $soMay[(int)$r['employee_id']] = (int)$r['n'];
+
   foreach ($rows as &$r) {
     $r['id']     = (int)$r['id'];
+    $r['devices'] = $soMay[(int)$r['id']] ?? 0;
     $r['active'] = (int)$r['active'];
     $r['rate']   = (float)$r['rate'];
     $r['seniority']  = (float)$r['seniority'];
@@ -1635,6 +1660,45 @@ case 'employee_save': {
      cho họ xem, để lúc nhân viên báo "vào không được" thì đối chiếu được
      ngay chứ không phải đoán. */
   out(['ok' => true, 'id' => $id, 'phone' => $phone]);
+}
+
+/* Thiết bị đang đăng nhập của một tài khoản. Tài khoản chủ / quản lý thì
+   chỉ chủ xem được (cùng luật với sửa tài khoản). */
+case 'sessions_list':
+case 'session_kick': {
+  $u   = shRequireManager();
+  $eid = (int)inp('employee_id', 0);
+  $st  = db()->prepare('SELECT id, role FROM employees WHERE id = ?');
+  $st->execute([$eid]);
+  $e = $st->fetch();
+  if (!$e) out(['ok' => false, 'error' => 'Không có nhân viên này.'], 404);
+  if (in_array($e['role'], ['owner', 'manager'], true) && $u['role'] !== 'owner' && (int)$e['id'] !== (int)$u['id'])
+    out(['ok' => false, 'error' => 'Chỉ chủ mới xem được thiết bị của chủ / quản lý.'], 403);
+
+  if ($action === 'session_kick') {
+    if (inp('sid') === 'all') {     /* đá hết, trừ chính máy đang bấm */
+      $st = db()->prepare('DELETE FROM sessions WHERE employee_id = ? AND token_hash <> ?');
+      $st->execute([$eid, $u['token_hash']]);
+      shAudit((int)$u['id'], 'session_kick', "nv$eid tất cả thiết bị");
+      out(['ok' => true, 'removed' => $st->rowCount()]);
+    }
+    $sid = preg_replace('/[^0-9a-f]/', '', (string)inp('sid', ''));
+    if (strlen($sid) !== 16) out(['ok' => false, 'error' => 'Thiếu mã thiết bị.'], 400);
+    if (str_starts_with($u['token_hash'], $sid)) out(['ok' => false, 'error' => 'Đây là chính máy bạn đang dùng — bấm Đăng xuất thay vì vậy.'], 400);
+    $st = db()->prepare('DELETE FROM sessions WHERE employee_id = ? AND substr(token_hash, 1, 16) = ?');
+    $st->execute([$eid, $sid]);
+    shAudit((int)$u['id'], 'session_kick', "nv$eid thiết bị $sid");
+    out(['ok' => true, 'removed' => $st->rowCount()]);
+  }
+
+  $st = db()->prepare('SELECT token_hash, created_at, last_seen, user_agent, ip, via FROM sessions
+                        WHERE employee_id = ? ORDER BY last_seen DESC');
+  $st->execute([$eid]);
+  out(['ok' => true, 'rows' => array_map(function ($r) use ($u) {
+    return ['sid' => substr($r['token_hash'], 0, 16), 'created_at' => (int)$r['created_at'], 'last_seen' => (int)$r['last_seen'],
+            'ua' => (string)$r['user_agent'], 'ip' => (string)$r['ip'], 'via' => (string)$r['via'],
+            'me' => $r['token_hash'] === $u['token_hash']];
+  }, $st->fetchAll())]);
 }
 
 /* Xoá nhân viên. Người chưa có chút dữ liệu nào (tạo nhầm, tạo thử) thì

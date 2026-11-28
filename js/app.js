@@ -240,6 +240,7 @@ const App = {
           const e = this.editing || {departments: [], active: 1};
           view.innerHTML = Views.staffEdit(e, this.data.depts);
           this.wireChips();
+          if (e.id) this.taiMay(e);
           break;
         }
         case 'payroll': {
@@ -437,6 +438,7 @@ const App = {
       return this.doPunchGps();
     }
     if (act === 'quayMa') return this.taoMaQuay(el);
+    if (act === 'mayDa')  return this.daMay(el);
     if (act === 'logout'){
       /* Máy quầy không đăng xuất kiểu này — phải qua form có mật khẩu quản lý. */
       if (API.user && API.user.role === 'counter') return toast('Đăng xuất máy quầy cần chủ / quản lý (Thêm → Đăng xuất máy quầy)', 'warn');
@@ -852,6 +854,28 @@ const App = {
       this.tab = 'home';
       this.render();
     }catch(err){ toast(err.message, 'bad'); btn.disabled = false; }
+  },
+
+  /* Thiết bị đang đăng nhập của người đang sửa. */
+  async taiMay(e){
+    const box = document.getElementById('mayDs');
+    if (!box) return;
+    try{
+      const r = await API.call('sessions_list', {employee_id: e.id});
+      if (document.getElementById('mayDs')) document.getElementById('mayDs').innerHTML = Views.mayDs(r.rows, e.role === 'counter');
+    }catch(err){ box.innerHTML = `<span class="dim">${esc(err.message)}</span>`; }
+  },
+
+  async daMay(el){
+    const e = this.editing;
+    if (!e || !this.hoiLai(el, 'Bấm lần nữa', el.textContent)) return;
+    el.disabled = true;
+    try{
+      await API.call('session_kick', {employee_id: e.id, sid: el.dataset.sid});
+      toast('Đã đăng xuất thiết bị đó', 'ok');
+      this.data.emps = null;
+      this.taiMay(e);
+    }catch(err){ el.disabled = false; toast(err.message, 'bad'); }
   },
 
   async taoMaQuay(el){

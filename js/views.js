@@ -6,6 +6,17 @@ const esc = s => String(s == null ? '' : s)
 
 /* Tiền lương: hệ số và giá trị gõ theo NGHÌN đồng (18 = 18.000đ/giờ), nhưng
    thành tiền hiện đủ đồng cho ai đọc cũng hiểu: 17,9 → 17.900đ. */
+/* "Android · Chrome" từ chuỗi User-Agent — đủ để chủ nhận ra máy nào. */
+const tenMay = ua => {
+  ua = ua || '';
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android'
+    : /Windows/.test(ua) ? 'Windows' : /Mac OS X|Macintosh/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'Không rõ máy';
+  const tr = /Zalo/i.test(ua) ? 'Zalo' : /coc_coc|CocCoc/i.test(ua) ? 'Cốc Cốc' : /Edg\//.test(ua) ? 'Edge'
+    : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /CriOS|Chrome/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : '';
+  return os + (tr ? ' · ' + tr : '');
+};
+const laMayTinh = ua => /Windows|Macintosh|Linux x86|CrOS/.test(ua || '') && !/Android|iPhone|iPad/.test(ua || '');
+
 /* "1 năm 3 tháng" kể từ ngày vào làm — để chủ cân mức thâm niên. */
 const thoiGianLam = ts => {
   const a = new Date(ts * 1000), b = new Date();
@@ -549,7 +560,8 @@ staff(rows, depts){
       <div class="grow">
         <b>${esc(r.name)}</b>${r.role !== 'staff' ? ` <span class="badge">${esc({manager: 'Quản lý', owner: 'Chủ', counter: '🖥 Máy quầy'}[r.role] || r.role)}</span>` : ''}
         <div class="dim">${esc(r.phone)}
-          ${r.rate ? ' · hệ số ' + r.rate : ''}${r.seniority ? ' · thâm niên +' + tienLuong(r.seniority) + '/giờ' : ''}</div>
+          ${r.rate ? ' · hệ số ' + r.rate : ''}${r.seniority ? ' · thâm niên +' + tienLuong(r.seniority) + '/giờ' : ''}
+          ${r.devices ? ` · <span class="${r.role === 'counter' && r.devices > 1 ? 'mayla' : ''}">📱 ${r.devices} thiết bị</span>` : ''}</div>
         <div class="slots" style="margin-top:5px">
           ${r.departments.length
             ? r.departments.map(id => `<span class="slot done">${esc(tenBp[id] || '?')}</span>`).join('')
@@ -568,6 +580,18 @@ staff(rows, depts){
     <p class="dim" style="margin-top:10px">
       Người chưa gán bộ phận nào thì xếp được vào mọi bộ phận.</p>
   </div>`;
+},
+
+mayDs(rows, quay){
+  if (!rows.length) return '<span class="dim">Không có thiết bị nào đang đăng nhập.</span>';
+  return `<div class="list">${rows.map(r => `<div class="item maydong">
+      <span style="font-size:20px">${laMayTinh(r.ua) ? '💻' : '📱'}</span>
+      <div class="grow"><b>${esc(tenMay(r.ua))}</b>${r.me ? ' <span class="badge on">máy này</span>' : ''}
+        ${quay && !laMayTinh(r.ua) ? ' <span class="badge bad">không phải máy tính</span>' : ''}
+        <div class="dim">vào ${ngayGio(r.created_at)}${r.via === 'code' ? ' bằng mã' : ''} · dùng lần cuối ${ngayGio(r.last_seen)}${r.ip ? ' · mạng ' + esc(r.ip) : ''}</div></div>
+      ${r.me ? '' : `<button class="btn ghost nho" data-act="mayDa" data-sid="${r.sid}" style="color:var(--bad)">Đăng xuất</button>`}
+    </div>`).join('')}</div>
+    ${rows.filter(r => !r.me).length > 1 ? '<button class="btn ghost nho" data-act="mayDa" data-sid="all" style="margin-top:8px;color:var(--bad)">Đăng xuất hết các thiết bị này</button>' : ''}`;
 },
 
 /* Màn hình sửa một người. Cũng dùng luôn cho "thêm mới" — cùng những ô đó,
@@ -651,6 +675,13 @@ staffEdit(e, depts){
 
       <button class="btn pri" type="submit">${moi ? 'Thêm' : 'Lưu'}</button>
     </form>
+    ${moi ? '' : `<div class="card maybox">
+        <h3 style="margin:0 0 4px">Thiết bị đang đăng nhập</h3>
+        <p class="dim" style="margin:0 0 8px">${e.role === 'counter'
+          ? 'Máy quầy chỉ được đăng nhập <b>một thiết bị</b>: đang có máy rồi thì mật khẩu không mở thêm máy khác được; vào bằng mã thì máy cũ tự văng ra.'
+          : 'Máy nào lạ (không phải điện thoại / máy tính của người này) thì bấm Đăng xuất để đá ra, rồi đổi mật khẩu.'}</p>
+        <div id="mayDs"><span class="dim">Đang tải…</span></div>
+      </div>`}
     ${!moi && e.role === 'counter' && e.active ? `<div class="card quaymabox" id="quayMaBox">
         <b>🖥 Máy quầy bị đăng xuất?</b>
         <p class="dim" style="margin:4px 0 10px">Tạo mã 6 số, đọc cho người ở quầy gõ vào màn đăng nhập (mục “Vào lại bằng mã”).
