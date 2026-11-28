@@ -299,7 +299,7 @@ today(data, g){
 
   return `<div class="wrap">
     <h2>Hôm nay</h2>
-    <p class="dim" style="margin:2px 0 14px">${esc(data.date)}</p>
+    <p class="dim" style="margin:2px 0 14px">${['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'][new Date(data.date + 'T00:00:00').getDay()]}, ${esc(data.date.slice(8, 10) + '/' + data.date.slice(5, 7) + '/' + data.date.slice(0, 4))}</p>
     ${g ? Views.gymToday(g) : ''}
     <div class="stats">
       <div class="stat"><div class="n">${dangLam}</div><div class="l">Đang trong ca</div></div>
@@ -754,13 +754,14 @@ payroll(d, dsNhanVien){
            </span>`}
       ${d.can_copy ? `<button class="btn" data-act="payCopy">Chép từ tháng trước</button>` : ''}
     </div>
-    <p class="dim" style="margin-top:10px">
+    <details class="hd" style="margin-top:10px"><summary>Hướng dẫn</summary><p>
       Gõ thẳng vào ô rồi bấm ra ngoài là lưu.
       ${d.split
         ? `Mọi dòng thêm ở đây đều thuộc bảng <b>${esc(d.department)}</b> — thưởng
            của bên nào thì nằm trong bảng bên đó. Nút <b>Gửi bảng này</b> xuất
            đúng một tấm ảnh cho riêng bảng đang mở.`
-        : 'Dòng theo giờ tự lấy số giờ của đúng bên đã chọn, chỉ cần điền hệ số.'}</p>
+        : 'Dòng theo giờ tự lấy số giờ của đúng bên đã chọn, chỉ cần điền hệ số.'}
+      Bấm <b>Gửi cho nhân viên</b> thì người đó mở app → Thêm → Lương của tôi là thấy; sửa sau khi gửi thì bấm Gửi lại.</p></details>
     ${d.unassigned_hours && d.department_id !== -1
       ? `<p class="dim" style="color:var(--warn);margin-top:6px">
       Còn ${so(d.unassigned_hours)} giờ chưa ghi bộ phận${d.split ? ' — nằm ở bảng riêng của nó' : ''}.

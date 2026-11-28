@@ -337,7 +337,7 @@ memRows(d, q, luuY){
                             .filter(Boolean).map(esc).join(' · ') || '&nbsp;'}</div>
         ${luuY && m.note ? `<div class="ghichukh">${esc(m.note)}</div>` : ''}
       </div>
-      <div class="hh ${h.cls}">${m.end_date ? `<b>${ngayNgan(m.end_date)}</b>` : ''}<i>${h.ngan}</i></div>
+      <div class="hh ${h.cls}">${m.end_date && !m.hold_to ? `<b>${ngayNgan(congNgay(m.end_date, -1))}</b>` : ''}<i>${h.ngan}</i></div>
     </button>`;
   }).join('')}</div>
   ${rows.length >= 80 ? '<p class="dim" style="text-align:center">Hiện 80 người đầu — gõ thêm chữ để lọc.</p>' : ''}`;
@@ -1470,9 +1470,9 @@ goods(rows, groups){
       <button class="btn ghost nho" data-act="grpNew" data-k="sp">+ Mục</button>
       <button class="btn pri nho" data-act="prodOpen" data-id="0">+ Món</button>
     </div>
-    <p class="dim" style="margin:-4px 0 12px">Nắm <b>⋮⋮</b> để kéo đổi thứ tự — kéo món lên xuống, sang mục khác, hoặc kéo cả mục.
+    <details class="hd"><summary>Hướng dẫn</summary><p>Nắm <b>⋮⋮</b> để kéo đổi thứ tự — kéo món lên xuống, sang mục khác, hoặc kéo cả mục.
       Quầy và bước đếm hàng khi giao ca xếp đúng theo thứ tự này. Bấm vào tên mục để đổi tên.
-      Món hết hàng hiện mờ. <b>×</b> để xoá hẳn món hoặc cả mục — hoá đơn cũ vẫn giữ tên món.</p>
+      Món hết hàng hiện mờ. <b>×</b> để xoá hẳn món hoặc cả mục — hoá đơn cũ vẫn giữ tên món.</p></details>
     <div class="dsnhom" id="hangDs">${groups.map(g => {
       const ds = rows.filter(p => p.category === g.name);
       return `<div class="card grp nhomkeo" data-gid="${g.id}">
@@ -1546,13 +1546,15 @@ packs(rows, groups){
   const dv  = rows.filter(g => g.kind !== 'goi');
   return `<div class="wrap">
     <h2 style="margin-bottom:6px">Gói tập & dịch vụ</h2>
-    <p class="dim" style="margin:0 0 12px">Sửa xong ô nào là tự lưu. Đổi giá không ảnh hưởng người đã đóng trước đó.
+    <details class="hd"><summary>Hướng dẫn</summary><p>Sửa xong ô nào là tự lưu. Đổi giá không ảnh hưởng người đã đóng trước đó.
       Bỏ dấu “dùng” để ẩn khỏi màn bán, <b>×</b> để xoá hẳn — khách đã đăng ký gói đó vẫn giữ nguyên lịch sử.</p>
+      <p>Mỗi mục gói là một nhóm khách: thường, học sinh sinh viên… Hết hạn = ngày đăng ký + số ngày,
+      gõ được kiểu cộng: <b>31+30+31+7</b> cho gói 3 tháng tặng 1 tuần. Nắm <b>⋮⋮</b> để kéo đổi thứ tự hoặc sang mục khác.</p>
+      <p><b>Bảo lưu</b>: khách nghỉ N ngày, hạn lùi ra N ngày, tra tên thấy “đang bảo lưu”.
+      <b>Cộng ngày</b> (cộng dồn, tặng buổi…): cộng thẳng N ngày vào hạn. Số ngày ở đây là mặc định, lúc làm cho khách vẫn sửa được.</p></details>
 
     <div class="row" style="margin:14px 0 8px"><h3 class="muc grow" style="margin:0">Gói tập</h3>
       <button class="btn pri nho" data-act="grpNew" data-k="goi">+ Mục</button></div>
-    <p class="dim" style="margin:0 0 8px">Mỗi mục một nhóm khách: thường, học sinh sinh viên… Hết hạn = ngày đăng ký + số ngày,
-      gõ được kiểu cộng: <b>31+30+31+7</b> cho gói 3 tháng tặng 1 tuần. Nắm <b>⋮⋮</b> để kéo đổi thứ tự hoặc sang mục khác.</p>
     <div class="dsnhom" id="goiDs">${groups.map(gr => {
       const ds = goi.filter(g => g.grp === gr.name);
       return `<div class="card grp nhomkeo" data-gid="${gr.id}">
@@ -1568,8 +1570,6 @@ packs(rows, groups){
     <div class="row" style="margin:20px 0 8px;flex-wrap:wrap"><h3 class="muc grow" style="margin:0">Dịch vụ cộng thêm</h3>
       <button class="btn nho" data-act="packNew" data-k="baoluu">+ Bảo lưu</button>
       <button class="btn nho" data-act="packNew" data-k="congngay">+ Cộng ngày</button></div>
-    <p class="dim" style="margin:0 0 8px"><b>Bảo lưu</b>: khách nghỉ N ngày, hạn lùi ra N ngày, tra tên thấy “đang bảo lưu”.
-      <b>Cộng ngày</b> (cộng dồn, tặng buổi…): cộng thẳng N ngày vào hạn. Số ngày ở đây là mặc định, lúc làm cho khách vẫn sửa được.</p>
     <div class="list dsdv" id="dvDs">${dv.map(dong1).join('') || '<div class="item"><span class="muted">Chưa có dịch vụ.</span></div>'}</div>
   </div>`;
 },

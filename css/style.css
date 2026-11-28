@@ -873,3 +873,31 @@ button.ctdong:hover{background:var(--bg3)}
           border-color:color-mix(in srgb,var(--ok) 50%,transparent)}
 .luongmoi .dim{margin-left:auto}
 .luongtoi .tong{font-size:18px}
+
+/* ================= làm gọn trên điện thoại (28/11) =================
+   Màn hình nhỏ: bớt đệm, chữ số vừa đủ, lưới hàng ở quầy 3 cột — lễ tân
+   thấy được nhiều món hơn mà không phải cuộn. */
+@media (max-width:599px){
+  .wrap{padding-left:12px;padding-right:12px}
+  .card{padding:13px;margin-bottom:10px}
+  .stats{gap:8px;margin-bottom:10px}
+  .stat{padding:11px 12px}
+  .stat .n{font-size:21px}
+  .item{padding:11px 12px;gap:10px}
+  .btn{padding:12px}
+  .chip{padding:7px 11px}
+  .sp{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  .sp button{padding:9px 8px 8px;min-height:72px;border-radius:10px}
+  .sp b{font-size:12.5px;overflow-wrap:anywhere}
+  .sp span{font-size:14.5px}
+  .sp i{font-size:10.5px}
+}
+
+/* Hướng dẫn dài gom vào một dòng bấm mở, màn chính chỉ còn việc cần làm. */
+details.hd{margin:-2px 0 12px}
+details.hd>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:5px;
+                   font-size:12.5px;color:var(--tx3);padding:3px 0}
+details.hd>summary::-webkit-details-marker{display:none}
+details.hd>summary::before{content:'ⓘ';font-size:13px}
+details.hd[open]>summary{color:var(--tx2)}
+details.hd>p,details.hd>div{color:var(--tx3);font-size:13px;margin:6px 0 0;line-height:1.5}
