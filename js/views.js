@@ -695,8 +695,10 @@ payroll(d, dsNhanVien){
     </div>
 
     <div class="chips">
-      ${dsNhanVien.map(e => `<button class="chip${e.id===d.employee.id?' on':''}"
-         data-act="pickEmp" data-id="${e.id}">${esc(e.name)}</button>`).join('')}
+      ${dsNhanVien.map(e => { const tt = (d.status || {})[e.id];
+        return `<button class="chip${e.id===d.employee.id?' on':''}" data-act="pickEmp" data-id="${e.id}"
+         title="${tt === 'seen' ? 'đã gửi, nhân viên đã xem' : tt === 'sent' ? 'đã gửi, chưa xem' : ''}"
+         >${esc(e.name)}${tt ? `<span class="guitag ${tt}">${tt === 'seen' ? '✓✓' : '✓'}</span>` : ''}</button>`; }).join('')}
     </div>
 
     ${d.split ? `<div class="chips">
@@ -710,8 +712,20 @@ payroll(d, dsNhanVien){
         ${d.split ? `<div class="dim">Bảng lương <b>${esc(d.department)}</b>${
             d.tab_hours !== null ? ` · ${so(d.tab_hours)} giờ bên này` : ''}</div>`
           : `<div class="dim">Giờ công tháng này: <b>${so(d.hours)}</b> giờ</div>`}</div>
-      <button class="btn" data-act="sharePay" style="width:auto;padding:10px 16px">
-        Gửi bảng${d.split ? ' này' : ' lương'}</button>
+      <button class="btn ghost nho" data-act="sharePay" title="Tải / chia sẻ ảnh bảng lương">🖼 Ảnh</button>
+    </div>
+
+    <div class="card guicard${d.published ? (d.published.changed ? ' canh' : ' da') : ''}">
+      ${d.published ? `<div class="grow">
+          <b>${d.published.changed ? '⚠ Đã sửa sau khi gửi' : '✓ Đã gửi cho ' + esc(d.employee.name)}</b>
+          <div class="dim">Gửi lúc ${ngayGio(d.published.at)} · ${so(d.published.total)}${
+            d.published.seen_at ? ` · đã xem ${ngayGio(d.published.seen_at)}` : ' · chưa xem'}${
+            d.published.changed ? ' — nhân viên vẫn thấy bảng cũ' : ''}</div></div>
+        ${d.published.changed ? '<button class="btn pri nho" data-act="payPublish">Gửi lại</button>' : ''}
+        <button class="btn ghost nho" data-act="payUnpublish">Thu lại</button>`
+      : `<div class="grow"><b>Chưa gửi</b>
+          <div class="dim">Gửi xong, ${esc(d.employee.name)} mở app → Thêm → Lương của tôi là thấy.</div></div>
+        <button class="btn pri nho" data-act="payPublish">Gửi cho nhân viên</button>`}
     </div>
 
     <div class="tblwrap">
@@ -753,7 +767,36 @@ payroll(d, dsNhanVien){
       Muốn dồn vào đúng bên thì vào Bảng công của người này, bấm ✎ ở dòng ngày
       để điền bộ phận cho những ca đó.</p>` : ''}
 
-    <button class="btn ghost" data-act="csvPay" style="margin-top:12px">Tải file CSV</button>
+    <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">
+      <button class="btn ghost" data-act="payPublishAll">Gửi cả nhóm tháng ${Number(d.month.slice(5))}</button>
+      <button class="btn ghost" data-act="csvPay">Tải file CSV</button>
+    </div>
+  </div>`;
+},
+
+/* ---------------- lương của tôi (nhân viên) ---------------- */
+luongToi(ds, chon, d){
+  const so = n => (n || 0).toLocaleString('vi-VN', {maximumFractionDigits: 1});
+  const thang = m => `Tháng ${Number(m.slice(5))}/${m.slice(0, 4)}`;
+  if (!ds.length) return `<div class="wrap"><h2>Lương của tôi</h2>
+    <div class="card trong"><p class="muted" style="margin:0">Chưa có bảng lương nào. Chủ gửi bảng lương tháng nào thì tháng đó hiện ở đây.</p></div></div>`;
+  return `<div class="wrap">
+    <h2 style="margin-bottom:10px">Lương của tôi</h2>
+    <div class="chips">${ds.map(r => `<button class="chip${r.month === chon ? ' on' : ''}" data-act="luongThang" data-id="${r.month}"
+        >${thang(r.month)}${r.seen ? '' : '<span class="guitag moi">mới</span>'}</button>`).join('')}</div>
+    ${d ? d.sheets.map((b, i) => `<div class="card luongtoi">
+      <div class="row" style="margin-bottom:8px"><div class="grow"><b>${thang(d.month)}</b>
+        <div class="dim">${b.split ? 'Bảng ' + esc(b.department) + ' · ' : ''}${b.tab_hours != null ? so(b.tab_hours) : so(b.hours)} giờ công</div></div>
+        <button class="btn ghost nho" data-act="luongAnh" data-id="${i}">🖼 Lưu ảnh</button></div>
+      <div class="tblwrap"><table class="luong">
+        <thead><tr><th class="khoancol">Khoản</th><th class="num">Giá trị</th><th class="num">Hệ số</th><th class="num">Thành tiền</th></tr></thead>
+        <tbody>${b.rows.map(r => `<tr><td class="khoancol">${esc(r.label)}${r.note ? `<div class="dim">${esc(r.note)}</div>` : ''}</td>
+          <td class="num">${r.qty ? so(r.qty) : ''}</td><td class="num">${r.rate ? so(r.rate) : ''}</td>
+          <td class="num tien">${r.amount ? so(r.amount) : ''}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><th colspan="3">Tổng lương</th><td class="num tong">${so(b.total)}</td></tr></tfoot>
+      </table></div></div>`).join('') +
+      (d.sheets.length > 1 ? `<div class="card"><b>Tổng cả tháng: ${so(d.total)}</b></div>` : '') +
+      `<p class="dim" style="margin-top:8px">Chủ gửi lúc ${ngayGio(d.at)}. Thấy sai thì báo chủ / quản lý.</p>` : ''}
   </div>`;
 },
 
@@ -1036,6 +1079,7 @@ more(){
   ] : [];
   /* Máy quầy không có mật khẩu để đổi — chỉ chủ biết mật khẩu của nó. */
   const quay = API.user.role === 'counter';
+  if (!quay) muc.unshift(['luongToi', '💰', 'Lương của tôi']);
   if (!quay) muc.push(['doiMatKhau', '🔑', 'Đổi mật khẩu']);
 
   return `<div class="wrap">

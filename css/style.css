@@ -858,3 +858,18 @@ button.ctdong:hover{background:var(--bg3)}
 @media (min-width:900px){
   .item.goirow{grid-template-columns:auto 1fr auto 60px auto auto auto;grid-template-areas:"keo ten ngay bang gia dung xoa"}
 }
+
+/* Gửi bảng lương cho nhân viên xem trong app */
+.guicard{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:-4px}
+.guicard.da{border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
+.guicard.canh{border-color:color-mix(in srgb,var(--warn) 55%,transparent)}
+.guicard.canh b{color:var(--warn)}
+.guicard.da b{color:var(--ok)}
+.guitag{font-size:10px;font-weight:700;margin-left:5px;padding:1px 5px;border-radius:6px;background:var(--bg3,rgba(127,127,127,.18))}
+.guitag.seen{color:var(--ok)}
+.guitag.sent{color:var(--tx3)}
+.guitag.moi{color:#fff;background:var(--bad)}
+.luongmoi{display:flex;align-items:center;gap:8px;width:100%;text-align:left;margin-bottom:12px;
+          border-color:color-mix(in srgb,var(--ok) 50%,transparent)}
+.luongmoi .dim{margin-left:auto}
+.luongtoi .tong{font-size:18px}

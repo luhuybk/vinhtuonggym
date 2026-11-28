@@ -1222,261 +1222,9 @@ case 'payroll_get': {
   $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', ''))
          ? (string)inp('month') : date('Y-m');
   if (!$eid) out(['ok' => false, 'error' => 'Chưa chọn nhân viên.'], 400);
-
-  $st = db()->prepare('SELECT id, name, rate FROM employees WHERE id = ?');
-  $st->execute([$eid]);
-  $emp = $st->fetch();
-  if (!$emp) out(['ok' => false, 'error' => 'Không có nhân viên này.'], 404);
-
-  /* Giờ công tháng đó, tách theo bộ phận. Cộng bằng giây rồi mới đổi ra
-     giờ, cùng cách với bảng công, để hai nơi không lệch nhau vài phút.
-
-     Giữ nguyên số lẻ để nhân ra tiền; chỉ làm tròn lúc đưa lên màn hình.
-     Làm tròn trước khi nhân thì bảng lương lệch bảng công vài trăm đồng,
-     và không ai biết bên nào mới đúng. */
-  $secsBp = shGioTheoBoPhan($eid, $month);
-  $gioDu  = array_sum($secsBp) / 3600;
-  $gio    = round($gioDu, 2);
-
-  $tenBp = [];
-  foreach (db()->query('SELECT id, name FROM departments ORDER BY sort, name')->fetchAll() as $d)
-    $tenBp[(int)$d['id']] = $d['name'];
-
-  /* Số giờ cho một dòng lương, theo mã bộ phận của dòng đó:
-
-       0  = TỔNG giờ cả tháng, không thuộc bên nào — đúng như mọi bảng lương
-            cũ vẫn tính, nên bảng cũ mở ra không đổi số.
-      -1  = phần giờ của những ca CHƯA GHI bộ phận.
-      >0  = giờ của đúng bên đó.
-
-     Phải tách 0 với -1: trong bảng chấm công, ca không ghi bộ phận nằm ở
-     khoá 0. Nếu để chung một mã thì dòng "chưa ghi bộ phận" hoá ra tính
-     trên tổng, cộng chồng lên các dòng theo bên và trả dư gấp đôi. */
-  $gioCua = function ($bp) use ($secsBp, $gioDu) {
-    $bp = (int)$bp;
-    if ($bp === 0)  return $gioDu;
-    if ($bp === -1) return (isset($secsBp[0]) ? $secsBp[0] : 0) / 3600;
-    return (isset($secsBp[$bp]) ? $secsBp[$bp] : 0) / 3600;
-  };
-
-  $st = db()->prepare('SELECT * FROM payroll_items
-                        WHERE employee_id = ? AND month = ?
-                        ORDER BY sort, id');
-  $st->execute([$eid, $month]);
-  $tatCa = $st->fetchAll();
-
-  /* ---- tách bảng lương theo bộ phận ----
-
-     Người làm hai bên thì mỗi bên là một BẢNG LƯƠNG RIÊNG: giờ riêng, hệ số
-     riêng, thưởng riêng, tổng riêng, và gửi cho nhân viên cũng là hai tấm
-     ảnh riêng. Gộp vào một bảng thì cái tổng ở dưới cùng không trả lời được
-     câu hỏi "bên gym tháng này trả bao nhiêu".
-
-     Người chỉ làm một bên thì không tách gì cả — vẫn một bảng như cũ. */
-  $stBp = db()->prepare('SELECT COUNT(*) FROM employee_departments WHERE employee_id = ?');
-  $stBp->execute([$eid]);
-  $tach = ((int)$stBp->fetchColumn()) >= 2;
-
-  $tenTab = function ($id) use ($tenBp) {
-    if ($id === 0)  return 'Khoản chung';
-    if ($id === -1) return 'Chưa ghi bộ phận';
-    return isset($tenBp[$id]) ? $tenBp[$id] : 'Bộ phận đã xoá';
-  };
-
-  $tabs = [];
-  $bpXem = null;
-  if ($tach) {
-    /* Thứ tự: các bên người này làm → giờ chưa ghi bộ phận → khoản chung.
-       Hai mục sau chỉ hiện khi thật sự có gì trong đó, không thì mỗi người
-       lúc nào cũng thừa hai tab trống. */
-    $ma = [];
-    foreach (shDeptsOf($eid) as $d) $ma[] = (int)$d['id'];
-    foreach (array_keys($secsBp) as $id)                    // bên đã đổi giữa tháng
-      if ($id > 0 && !in_array($id, $ma, true)) $ma[] = $id;
-    foreach ($tatCa as $r)                                   // bên chỉ còn trong bảng lương
-      if ((int)$r['department_id'] > 0 && !in_array((int)$r['department_id'], $ma, true))
-        $ma[] = (int)$r['department_id'];
-
-    $coDong = function ($id) use ($tatCa) {
-      foreach ($tatCa as $r) if ((int)$r['department_id'] === $id) return true;
-      return false;
-    };
-    if ((isset($secsBp[0]) && $secsBp[0] > 0) || $coDong(-1)) $ma[] = -1;
-    if ($coDong(0)) $ma[] = 0;
-
-    /* Tổng của từng bảng, hiện luôn trên nút chuyển — nhìn phát thấy cả hai
-       bên trả bao nhiêu mà không phải bấm qua bấm lại. */
-    foreach ($ma as $id) {
-      $t = 0.0;
-      foreach ($tatCa as $r) {
-        if ((int)$r['department_id'] !== $id) continue;
-        $q = $r['source'] === 'hours' ? $gioCua($id) : (float)$r['qty'];
-        $t += round($q * (float)$r['rate'], 1);
-      }
-      $tabs[] = ['id' => $id, 'name' => $tenTab($id),
-                 /* Tab "Khoản chung" không gắn với giờ của bên nào — hiện
-                    tổng giờ ở đó chỉ mời người ta nhân nhầm lần nữa. */
-                 'hours' => $id === 0 ? null : round($gioCua($id), 2),
-                 'total' => round($t, 1),
-                 'empty' => !$coDong($id)];
-    }
-
-    $muon = inp('department_id') !== null ? (int)inp('department_id') : null;
-    foreach ($tabs as $t) if ($muon !== null && $t['id'] === $muon) $bpXem = $muon;
-    if ($bpXem === null) $bpXem = $tabs ? $tabs[0]['id'] : 0;
-
-    $items = [];
-    foreach ($tatCa as $r) if ((int)$r['department_id'] === $bpXem) $items[] = $r;
-  } else {
-    $items = $tatCa;
-  }
-
-  /* Bảng đang mở còn trắng thì dựng sẵn dòng lương cứng của bên đó, để khỏi
-     nhìn bảng trống rồi tự đoán phải gõ gì. */
-  if ($tach && !$items && $bpXem !== 0) {
-    db()->prepare('INSERT INTO payroll_items
-        (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
-        VALUES (?,?,?,?,?,0,?,1,?)')
-      ->execute([$eid, $month,
-                 'Lương cứng · ' . mb_strtolower($tenTab($bpXem)),
-                 'hours', $bpXem, shRate($eid, max(0, $bpXem)), time()]);
-    $st->execute([$eid, $month]);
-    $tatCa = $st->fetchAll();
-    $items = [];
-    foreach ($tatCa as $r) if ((int)$r['department_id'] === $bpXem) $items[] = $r;
-    foreach ($tabs as &$tb) if ($tb['id'] === $bpXem) $tb['empty'] = false;
-    unset($tb);
-  }
-
-  /* Lần đầu mở tháng của người này thì dựng sẵn hai dòng quen thuộc, để
-     không phải nhìn một bảng trắng rồi tự đoán phải gõ gì. */
-  if (!$tach && !$items) {
-    $ins = db()->prepare('INSERT INTO payroll_items
-        (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
-        VALUES (?,?,?,?,?,0,?,?,?)');
-    $now = time();
-    $t   = 1;
-
-    /* Mỗi bên có giờ là một dòng lương cứng riêng, với hệ số riêng của bên
-       đó. Gộp làm một dòng thì phải nhân tất cả bằng một hệ số, mà người
-       làm hai bên hai giá thì con số nào cũng sai.
-
-       Nhưng chỉ tách khi thật sự có giờ của từng bên. Cả tháng không ca nào
-       ghi bộ phận — quán chỉ một bên, hoặc dữ liệu từ trước — thì vẫn một
-       dòng "Lương cứng" trên tổng giờ, y như cũ. */
-    $coGio  = array_filter($secsBp, function ($v) { return $v > 0; });
-    $coTheoBen = false;
-    foreach ($coGio as $bp => $v) if ((int)$bp > 0) $coTheoBen = true;
-
-    if ($coTheoBen) {
-      foreach (array_keys($coGio) as $bp) {
-        $bp  = (int)$bp;
-        $ma  = $bp === 0 ? -1 : $bp;      // 0 trong bảng công = chưa ghi bộ phận
-        $ten = $bp === 0 ? 'Lương cứng · chưa ghi bộ phận'
-             : 'Lương cứng · ' . (isset($tenBp[$bp]) ? $tenBp[$bp] : 'bộ phận đã xoá');
-        $ins->execute([$eid, $month, $ten, 'hours', $ma, shRate($eid, $bp), $t++, $now]);
-      }
-    } else {
-      $ins->execute([$eid, $month, 'Lương cứng', 'hours', 0, (float)$emp['rate'], $t++, $now]);
-    }
-    /* Thâm niên tính trên tổng giờ, không thuộc bên nào. */
-    $ins->execute([$eid, $month, 'Thâm niên', 'hours', 0, 0, $t++, $now]);
-
-    $st->execute([$eid, $month]);
-    $items = $st->fetchAll();
-  }
-
-  $rows = []; $tong = 0.0;
-  foreach ($items as $r) {
-    $tuGio = $r['source'] === 'hours';
-    $bp    = (int)$r['department_id'];
-    $qtyDu = $tuGio ? $gioCua($bp) : (float)$r['qty'];
-    $tien  = round($qtyDu * (float)$r['rate'], 1);
-    $tong += $tien;
-    $rows[] = [
-      'id'     => (int)$r['id'],
-      'label'  => $r['label'],
-      'source' => $r['source'],
-      'department_id' => $bp,
-      'department'    => $bp === -1 ? 'chưa ghi bộ phận'
-                       : ($bp > 0 ? (isset($tenBp[$bp]) ? $tenBp[$bp] : 'bộ phận đã xoá') : null),
-      'qty'    => $tuGio ? round($qtyDu, 2) : (float)$r['qty'],   // số hiển thị
-      /* Số giờ chưa làm tròn của ĐÚNG dòng này, để giao diện nhân ra tiền
-         giống hệt máy chủ trong lúc người dùng đang gõ hệ số. */
-      'qty_exact' => $qtyDu,
-      'rate'   => (float)$r['rate'],
-      'note'   => (string)$r['note'],
-      'amount' => $tien,
-      /* Bảng đã tách theo bên mà còn một dòng tính trên TỔNG giờ thì số giờ
-         đó đã được trả ở các bảng bên rồi — để yên là trả trùng. Đánh dấu
-         để giao diện nói ra, chứ đừng tự xoá hộ. */
-      'warn_total' => $tach && $tuGio && $bp === 0,
-    ];
-  }
-
-  /* Danh sách bên để chọn khi thêm dòng theo giờ công: bên người này làm
-     được, cộng thêm bên đã có giờ trong tháng (kể cả 0 = chưa ghi bộ phận,
-     để giờ cũ không bị bỏ quên ngoài bảng lương). */
-  $chonBp = [['id' => 0, 'name' => 'Tất cả bộ phận', 'hours' => round($gioDu, 2)]];
-  $daCo   = [0 => true];
-  foreach (shDeptsOf($eid) as $d) {
-    $daCo[(int)$d['id']] = true;
-    $chonBp[] = ['id' => (int)$d['id'], 'name' => $d['name'],
-                 'hours' => round($gioCua((int)$d['id']), 2)];
-  }
-  /* Bên có giờ mà người này không còn thuộc nữa (đổi bộ phận giữa tháng)
-     vẫn phải chọn được, không thì số giờ đó không có dòng nào để tính. */
-  foreach (array_keys($secsBp) as $id) {
-    if ($id === 0 || isset($daCo[$id])) continue;
-    $chonBp[] = ['id' => $id,
-                 'name' => isset($tenBp[$id]) ? $tenBp[$id] : 'bộ phận đã xoá',
-                 'hours' => round($gioCua($id), 2)];
-  }
-  if (isset($secsBp[0]) && $secsBp[0] > 0)
-    $chonBp[] = ['id' => -1, 'name' => 'Chưa ghi bộ phận',
-                 'hours' => round($secsBp[0] / 3600, 2)];
-
-
-  /* Tháng trước có bảng lương thì mới mời chép — nút hiện ra rồi bấm vào
-     báo "không có gì để chép" là làm phiền người ta. */
-  $truoc = date('Y-m', strtotime($month . '-01 -1 month'));
-  if ($tach) {
-    $st = db()->prepare('SELECT COUNT(*) FROM payroll_items
-                          WHERE employee_id = ? AND month = ? AND department_id = ?');
-    $st->execute([$eid, $truoc, $bpXem]);
-  } else {
-    $st = db()->prepare('SELECT COUNT(*) FROM payroll_items WHERE employee_id = ? AND month = ?');
-    $st->execute([$eid, $truoc]);
-  }
-
-  out([
-    'ok'       => true,
-    'employee' => ['id' => (int)$emp['id'], 'name' => $emp['name']],
-    'month'    => $month,
-    'hours'    => $gio,
-    /* Giờ chưa làm tròn, để giao diện nhân ra tiền giống hệt máy chủ lúc
-       người dùng đang gõ. */
-    'hours_exact' => $gioDu,
-    'rows'     => $rows,
-    'departments' => $chonBp,
-    /* Có tách bảng theo bộ phận hay không, và đang mở bảng nào. Giao diện
-       chỉ hiện dãy nút chuyển bảng khi thật sự có nhiều hơn một bảng. */
-    'split'    => $tach,
-    'tabs'     => $tabs,
-    'department_id' => $bpXem,
-    'department'    => $bpXem === null ? null : $tenTab($bpXem),
-    /* Giờ công của riêng bảng đang mở — đây mới là con số nhân ra tiền ở
-       bảng này, chứ không phải tổng giờ cả tháng. */
-    'tab_hours' => $bpXem === null ? $gio
-                 : ($bpXem === 0 ? null : round($gioCua($bpXem), 2)),
-    /* Giờ của những ca chưa ghi bộ phận. Không giấu đi: nó vẫn nằm trong
-       tổng, nên nếu chia lương theo từng bên thì phần này sẽ rơi ra ngoài
-       và quản lý cần biết để vào sửa lại ca. */
-    'unassigned_hours' => isset($secsBp[0]) ? round($secsBp[0] / 3600, 2) : 0,
-    'total'    => round($tong, 1),
-    'can_copy' => ((int)$st->fetchColumn()) > 0,
-    'prev_month' => $truoc,
-  ]);
+  $d = shBangLuong($eid, $month, inp('department_id') !== null ? (int)inp('department_id') : null);
+  $d['published'] = shLuongDaGui($eid, $month);
+  out($d);
 }
 
 /* Chép nguyên các khoản của tháng trước sang tháng này.
@@ -1659,6 +1407,77 @@ case 'employees': {
 }
 
 /* Thêm người mới hoặc sửa người cũ. PIN chỉ đặt được, không đọc lại được. */
+/* Cho nhân viên xem bảng lương tháng này trong app. all = cả nhóm: mọi
+   người còn làm có bảng lương tháng đó khác 0. */
+case 'payroll_publish': {
+  $u     = shRequireManager();
+  $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', '')) ? (string)inp('month') : '';
+  if ($month === '') out(['ok' => false, 'error' => 'Thiếu tháng.'], 400);
+  if (inp('all')) {
+    $st = db()->prepare("SELECT DISTINCT e.id FROM employees e JOIN payroll_items p ON p.employee_id = e.id
+                          WHERE p.month = ? AND e.active = 1 AND e.role <> 'counter'");
+    $st->execute([$month]);
+    $ds = array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN));
+  } else {
+    $ds = [(int)inp('employee_id', 0)];
+    $st = db()->prepare("SELECT 1 FROM employees WHERE id = ? AND role <> 'counter'");
+    $st->execute([$ds[0]]);
+    if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Không có nhân viên này.'], 404);
+  }
+  $ghi = db()->prepare('INSERT INTO payroll_published (employee_id, month, data, total, sig, published_at, published_by, seen_at)
+                        VALUES (?,?,?,?,?,?,?,0)
+                        ON CONFLICT(employee_id, month) DO UPDATE SET data = excluded.data, total = excluded.total,
+                          sig = excluded.sig, published_at = excluded.published_at, published_by = excluded.published_by, seen_at = 0');
+  $n = 0;
+  foreach ($ds as $eid) {
+    $du = shBangLuongDu($eid, $month);
+    if (inp('all') && abs($du['total']) < 0.05) continue;     // gửi cả nhóm: bỏ qua bảng trắng
+    $ghi->execute([$eid, $month, json_encode($du, JSON_UNESCAPED_UNICODE), $du['total'], shLuongDau($du), time(), (int)$u['id']]);
+    $n++;
+  }
+  shAudit((int)$u['id'], 'payroll_publish', ($n === 1 && !inp('all') ? "nv{$ds[0]}" : "$n người") . " $month");
+  out(['ok' => true, 'count' => $n]);
+}
+
+case 'payroll_unpublish': {
+  $u = shRequireManager();
+  db()->prepare('DELETE FROM payroll_published WHERE employee_id = ? AND month = ?')
+      ->execute([(int)inp('employee_id', 0), (string)inp('month', '')]);
+  shAudit((int)$u['id'], 'payroll_unpublish', 'nv' . (int)inp('employee_id', 0) . ' ' . (string)inp('month', ''));
+  out(['ok' => true]);
+}
+
+/* Trạng thái gửi của cả tháng — để dãy tên nhân viên đánh dấu ai đã gửi. */
+case 'payroll_status': {
+  shRequireManager();
+  $st = db()->prepare('SELECT employee_id, seen_at FROM payroll_published WHERE month = ?');
+  $st->execute([(string)inp('month', '')]);
+  $kq = [];
+  foreach ($st->fetchAll() as $r) $kq[(int)$r['employee_id']] = (int)$r['seen_at'] > 0 ? 'seen' : 'sent';
+  out(['ok' => true, 'status' => (object)$kq]);
+}
+
+/* "Lương của tôi": chỉ đọc bảng chủ đã gửi, và chỉ của chính mình. */
+case 'my_payslips': {
+  $u  = shRequireUser();
+  $st = db()->prepare('SELECT month, total, published_at, seen_at FROM payroll_published WHERE employee_id = ? ORDER BY month DESC');
+  $st->execute([(int)$u['id']]);
+  out(['ok' => true, 'rows' => array_map(function ($r) {
+    return ['month' => $r['month'], 'total' => (float)$r['total'], 'at' => (int)$r['published_at'], 'seen' => (int)$r['seen_at'] > 0];
+  }, $st->fetchAll())]);
+}
+
+case 'my_payslip': {
+  $u  = shRequireUser();
+  $st = db()->prepare('SELECT data, published_at FROM payroll_published WHERE employee_id = ? AND month = ?');
+  $st->execute([(int)$u['id'], (string)inp('month', '')]);
+  $r = $st->fetch();
+  if (!$r) out(['ok' => false, 'error' => 'Tháng này chưa có bảng lương.'], 404);
+  db()->prepare('UPDATE payroll_published SET seen_at = ? WHERE employee_id = ? AND month = ? AND seen_at = 0')
+      ->execute([time(), (int)$u['id'], (string)inp('month', '')]);
+  out(['ok' => true, 'at' => (int)$r['published_at'], 'month' => (string)inp('month', '')] + json_decode($r['data'], true));
+}
+
 case 'employee_save': {
   $u    = shRequireManager();
   $id   = inp('id') !== null ? (int)inp('id') : 0;
@@ -1851,4 +1670,297 @@ function shSavePhoto(string $dataUrl, int $employeeId, string $kind): ?string {
   $ext  = $m[1] === 'png' ? 'png' : 'jpg';
   $name = date('Ymd-His') . "-e{$employeeId}-{$kind}-" . bin2hex(random_bytes(4)) . ".$ext";
   return @file_put_contents("$dir/$name", $bin) !== false ? $name : null;
+}
+
+/* Bảng lương một người một tháng (xem giải thích ở payroll_get). Tách ra
+   hàm để màn của chủ và màn "Lương của tôi" của nhân viên dùng chung một
+   cách tính — hai nơi tính hai kiểu là sớm muộn lệch nhau. */
+function shBangLuong(int $eid, string $month, $bpMuon = null): array {
+
+  $st = db()->prepare('SELECT id, name, rate FROM employees WHERE id = ?');
+  $st->execute([$eid]);
+  $emp = $st->fetch();
+  if (!$emp) out(['ok' => false, 'error' => 'Không có nhân viên này.'], 404);
+
+  /* Giờ công tháng đó, tách theo bộ phận. Cộng bằng giây rồi mới đổi ra
+     giờ, cùng cách với bảng công, để hai nơi không lệch nhau vài phút.
+
+     Giữ nguyên số lẻ để nhân ra tiền; chỉ làm tròn lúc đưa lên màn hình.
+     Làm tròn trước khi nhân thì bảng lương lệch bảng công vài trăm đồng,
+     và không ai biết bên nào mới đúng. */
+  $secsBp = shGioTheoBoPhan($eid, $month);
+  $gioDu  = array_sum($secsBp) / 3600;
+  $gio    = round($gioDu, 2);
+
+  $tenBp = [];
+  foreach (db()->query('SELECT id, name FROM departments ORDER BY sort, name')->fetchAll() as $d)
+    $tenBp[(int)$d['id']] = $d['name'];
+
+  /* Số giờ cho một dòng lương, theo mã bộ phận của dòng đó:
+
+       0  = TỔNG giờ cả tháng, không thuộc bên nào — đúng như mọi bảng lương
+            cũ vẫn tính, nên bảng cũ mở ra không đổi số.
+      -1  = phần giờ của những ca CHƯA GHI bộ phận.
+      >0  = giờ của đúng bên đó.
+
+     Phải tách 0 với -1: trong bảng chấm công, ca không ghi bộ phận nằm ở
+     khoá 0. Nếu để chung một mã thì dòng "chưa ghi bộ phận" hoá ra tính
+     trên tổng, cộng chồng lên các dòng theo bên và trả dư gấp đôi. */
+  $gioCua = function ($bp) use ($secsBp, $gioDu) {
+    $bp = (int)$bp;
+    if ($bp === 0)  return $gioDu;
+    if ($bp === -1) return (isset($secsBp[0]) ? $secsBp[0] : 0) / 3600;
+    return (isset($secsBp[$bp]) ? $secsBp[$bp] : 0) / 3600;
+  };
+
+  $st = db()->prepare('SELECT * FROM payroll_items
+                        WHERE employee_id = ? AND month = ?
+                        ORDER BY sort, id');
+  $st->execute([$eid, $month]);
+  $tatCa = $st->fetchAll();
+
+  /* ---- tách bảng lương theo bộ phận ----
+
+     Người làm hai bên thì mỗi bên là một BẢNG LƯƠNG RIÊNG: giờ riêng, hệ số
+     riêng, thưởng riêng, tổng riêng, và gửi cho nhân viên cũng là hai tấm
+     ảnh riêng. Gộp vào một bảng thì cái tổng ở dưới cùng không trả lời được
+     câu hỏi "bên gym tháng này trả bao nhiêu".
+
+     Người chỉ làm một bên thì không tách gì cả — vẫn một bảng như cũ. */
+  $stBp = db()->prepare('SELECT COUNT(*) FROM employee_departments WHERE employee_id = ?');
+  $stBp->execute([$eid]);
+  $tach = ((int)$stBp->fetchColumn()) >= 2;
+
+  $tenTab = function ($id) use ($tenBp) {
+    if ($id === 0)  return 'Khoản chung';
+    if ($id === -1) return 'Chưa ghi bộ phận';
+    return isset($tenBp[$id]) ? $tenBp[$id] : 'Bộ phận đã xoá';
+  };
+
+  $tabs = [];
+  $bpXem = null;
+  if ($tach) {
+    /* Thứ tự: các bên người này làm → giờ chưa ghi bộ phận → khoản chung.
+       Hai mục sau chỉ hiện khi thật sự có gì trong đó, không thì mỗi người
+       lúc nào cũng thừa hai tab trống. */
+    $ma = [];
+    foreach (shDeptsOf($eid) as $d) $ma[] = (int)$d['id'];
+    foreach (array_keys($secsBp) as $id)                    // bên đã đổi giữa tháng
+      if ($id > 0 && !in_array($id, $ma, true)) $ma[] = $id;
+    foreach ($tatCa as $r)                                   // bên chỉ còn trong bảng lương
+      if ((int)$r['department_id'] > 0 && !in_array((int)$r['department_id'], $ma, true))
+        $ma[] = (int)$r['department_id'];
+
+    $coDong = function ($id) use ($tatCa) {
+      foreach ($tatCa as $r) if ((int)$r['department_id'] === $id) return true;
+      return false;
+    };
+    if ((isset($secsBp[0]) && $secsBp[0] > 0) || $coDong(-1)) $ma[] = -1;
+    if ($coDong(0)) $ma[] = 0;
+
+    /* Tổng của từng bảng, hiện luôn trên nút chuyển — nhìn phát thấy cả hai
+       bên trả bao nhiêu mà không phải bấm qua bấm lại. */
+    foreach ($ma as $id) {
+      $t = 0.0;
+      foreach ($tatCa as $r) {
+        if ((int)$r['department_id'] !== $id) continue;
+        $q = $r['source'] === 'hours' ? $gioCua($id) : (float)$r['qty'];
+        $t += round($q * (float)$r['rate'], 1);
+      }
+      $tabs[] = ['id' => $id, 'name' => $tenTab($id),
+                 /* Tab "Khoản chung" không gắn với giờ của bên nào — hiện
+                    tổng giờ ở đó chỉ mời người ta nhân nhầm lần nữa. */
+                 'hours' => $id === 0 ? null : round($gioCua($id), 2),
+                 'total' => round($t, 1),
+                 'empty' => !$coDong($id)];
+    }
+
+    $muon = $bpMuon;
+    foreach ($tabs as $t) if ($muon !== null && $t['id'] === $muon) $bpXem = $muon;
+    if ($bpXem === null) $bpXem = $tabs ? $tabs[0]['id'] : 0;
+
+    $items = [];
+    foreach ($tatCa as $r) if ((int)$r['department_id'] === $bpXem) $items[] = $r;
+  } else {
+    $items = $tatCa;
+  }
+
+  /* Bảng đang mở còn trắng thì dựng sẵn dòng lương cứng của bên đó, để khỏi
+     nhìn bảng trống rồi tự đoán phải gõ gì. */
+  if ($tach && !$items && $bpXem !== 0) {
+    db()->prepare('INSERT INTO payroll_items
+        (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
+        VALUES (?,?,?,?,?,0,?,1,?)')
+      ->execute([$eid, $month,
+                 'Lương cứng · ' . mb_strtolower($tenTab($bpXem)),
+                 'hours', $bpXem, shRate($eid, max(0, $bpXem)), time()]);
+    $st->execute([$eid, $month]);
+    $tatCa = $st->fetchAll();
+    $items = [];
+    foreach ($tatCa as $r) if ((int)$r['department_id'] === $bpXem) $items[] = $r;
+    foreach ($tabs as &$tb) if ($tb['id'] === $bpXem) $tb['empty'] = false;
+    unset($tb);
+  }
+
+  /* Lần đầu mở tháng của người này thì dựng sẵn hai dòng quen thuộc, để
+     không phải nhìn một bảng trắng rồi tự đoán phải gõ gì. */
+  if (!$tach && !$items) {
+    $ins = db()->prepare('INSERT INTO payroll_items
+        (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
+        VALUES (?,?,?,?,?,0,?,?,?)');
+    $now = time();
+    $t   = 1;
+
+    /* Mỗi bên có giờ là một dòng lương cứng riêng, với hệ số riêng của bên
+       đó. Gộp làm một dòng thì phải nhân tất cả bằng một hệ số, mà người
+       làm hai bên hai giá thì con số nào cũng sai.
+
+       Nhưng chỉ tách khi thật sự có giờ của từng bên. Cả tháng không ca nào
+       ghi bộ phận — quán chỉ một bên, hoặc dữ liệu từ trước — thì vẫn một
+       dòng "Lương cứng" trên tổng giờ, y như cũ. */
+    $coGio  = array_filter($secsBp, function ($v) { return $v > 0; });
+    $coTheoBen = false;
+    foreach ($coGio as $bp => $v) if ((int)$bp > 0) $coTheoBen = true;
+
+    if ($coTheoBen) {
+      foreach (array_keys($coGio) as $bp) {
+        $bp  = (int)$bp;
+        $ma  = $bp === 0 ? -1 : $bp;      // 0 trong bảng công = chưa ghi bộ phận
+        $ten = $bp === 0 ? 'Lương cứng · chưa ghi bộ phận'
+             : 'Lương cứng · ' . (isset($tenBp[$bp]) ? $tenBp[$bp] : 'bộ phận đã xoá');
+        $ins->execute([$eid, $month, $ten, 'hours', $ma, shRate($eid, $bp), $t++, $now]);
+      }
+    } else {
+      $ins->execute([$eid, $month, 'Lương cứng', 'hours', 0, (float)$emp['rate'], $t++, $now]);
+    }
+    /* Thâm niên tính trên tổng giờ, không thuộc bên nào. */
+    $ins->execute([$eid, $month, 'Thâm niên', 'hours', 0, 0, $t++, $now]);
+
+    $st->execute([$eid, $month]);
+    $items = $st->fetchAll();
+  }
+
+  $rows = []; $tong = 0.0;
+  foreach ($items as $r) {
+    $tuGio = $r['source'] === 'hours';
+    $bp    = (int)$r['department_id'];
+    $qtyDu = $tuGio ? $gioCua($bp) : (float)$r['qty'];
+    $tien  = round($qtyDu * (float)$r['rate'], 1);
+    $tong += $tien;
+    $rows[] = [
+      'id'     => (int)$r['id'],
+      'label'  => $r['label'],
+      'source' => $r['source'],
+      'department_id' => $bp,
+      'department'    => $bp === -1 ? 'chưa ghi bộ phận'
+                       : ($bp > 0 ? (isset($tenBp[$bp]) ? $tenBp[$bp] : 'bộ phận đã xoá') : null),
+      'qty'    => $tuGio ? round($qtyDu, 2) : (float)$r['qty'],   // số hiển thị
+      /* Số giờ chưa làm tròn của ĐÚNG dòng này, để giao diện nhân ra tiền
+         giống hệt máy chủ trong lúc người dùng đang gõ hệ số. */
+      'qty_exact' => $qtyDu,
+      'rate'   => (float)$r['rate'],
+      'note'   => (string)$r['note'],
+      'amount' => $tien,
+      /* Bảng đã tách theo bên mà còn một dòng tính trên TỔNG giờ thì số giờ
+         đó đã được trả ở các bảng bên rồi — để yên là trả trùng. Đánh dấu
+         để giao diện nói ra, chứ đừng tự xoá hộ. */
+      'warn_total' => $tach && $tuGio && $bp === 0,
+    ];
+  }
+
+  /* Danh sách bên để chọn khi thêm dòng theo giờ công: bên người này làm
+     được, cộng thêm bên đã có giờ trong tháng (kể cả 0 = chưa ghi bộ phận,
+     để giờ cũ không bị bỏ quên ngoài bảng lương). */
+  $chonBp = [['id' => 0, 'name' => 'Tất cả bộ phận', 'hours' => round($gioDu, 2)]];
+  $daCo   = [0 => true];
+  foreach (shDeptsOf($eid) as $d) {
+    $daCo[(int)$d['id']] = true;
+    $chonBp[] = ['id' => (int)$d['id'], 'name' => $d['name'],
+                 'hours' => round($gioCua((int)$d['id']), 2)];
+  }
+  /* Bên có giờ mà người này không còn thuộc nữa (đổi bộ phận giữa tháng)
+     vẫn phải chọn được, không thì số giờ đó không có dòng nào để tính. */
+  foreach (array_keys($secsBp) as $id) {
+    if ($id === 0 || isset($daCo[$id])) continue;
+    $chonBp[] = ['id' => $id,
+                 'name' => isset($tenBp[$id]) ? $tenBp[$id] : 'bộ phận đã xoá',
+                 'hours' => round($gioCua($id), 2)];
+  }
+  if (isset($secsBp[0]) && $secsBp[0] > 0)
+    $chonBp[] = ['id' => -1, 'name' => 'Chưa ghi bộ phận',
+                 'hours' => round($secsBp[0] / 3600, 2)];
+
+
+  /* Tháng trước có bảng lương thì mới mời chép — nút hiện ra rồi bấm vào
+     báo "không có gì để chép" là làm phiền người ta. */
+  $truoc = date('Y-m', strtotime($month . '-01 -1 month'));
+  if ($tach) {
+    $st = db()->prepare('SELECT COUNT(*) FROM payroll_items
+                          WHERE employee_id = ? AND month = ? AND department_id = ?');
+    $st->execute([$eid, $truoc, $bpXem]);
+  } else {
+    $st = db()->prepare('SELECT COUNT(*) FROM payroll_items WHERE employee_id = ? AND month = ?');
+    $st->execute([$eid, $truoc]);
+  }
+
+  return [
+    'ok'       => true,
+    'employee' => ['id' => (int)$emp['id'], 'name' => $emp['name']],
+    'month'    => $month,
+    'hours'    => $gio,
+    /* Giờ chưa làm tròn, để giao diện nhân ra tiền giống hệt máy chủ lúc
+       người dùng đang gõ. */
+    'hours_exact' => $gioDu,
+    'rows'     => $rows,
+    'departments' => $chonBp,
+    /* Có tách bảng theo bộ phận hay không, và đang mở bảng nào. Giao diện
+       chỉ hiện dãy nút chuyển bảng khi thật sự có nhiều hơn một bảng. */
+    'split'    => $tach,
+    'tabs'     => $tabs,
+    'department_id' => $bpXem,
+    'department'    => $bpXem === null ? null : $tenTab($bpXem),
+    /* Giờ công của riêng bảng đang mở — đây mới là con số nhân ra tiền ở
+       bảng này, chứ không phải tổng giờ cả tháng. */
+    'tab_hours' => $bpXem === null ? $gio
+                 : ($bpXem === 0 ? null : round($gioCua($bpXem), 2)),
+    /* Giờ của những ca chưa ghi bộ phận. Không giấu đi: nó vẫn nằm trong
+       tổng, nên nếu chia lương theo từng bên thì phần này sẽ rơi ra ngoài
+       và quản lý cần biết để vào sửa lại ca. */
+    'unassigned_hours' => isset($secsBp[0]) ? round($secsBp[0] / 3600, 2) : 0,
+    'total'    => round($tong, 1),
+    'can_copy' => ((int)$st->fetchColumn()) > 0,
+    'prev_month' => $truoc,
+  ];
+}
+
+/* Mọi bảng lương của một người trong tháng — người làm hai bên có hai bảng.
+   Chỉ giữ phần nhân viên cần xem. */
+function shBangLuongDu(int $eid, string $month): array {
+  $dau = shBangLuong($eid, $month, null);
+  $ma  = $dau['split'] ? array_column($dau['tabs'], 'id') : [null];
+  $bang = []; $tong = 0.0;
+  foreach ($ma as $bp) {
+    $d = ($bp === null || $bp === $dau['department_id']) ? $dau : shBangLuong($eid, $month, $bp);
+    if ($d['split'] && !$d['rows']) continue;
+    $bang[] = ['employee' => $d['employee'], 'month' => $month, 'hours' => $d['hours'], 'split' => $d['split'],
+               'department' => $d['department'], 'tab_hours' => $d['tab_hours'], 'total' => $d['total'],
+               'rows' => array_map(function ($r) {
+                 return ['label' => $r['label'], 'source' => $r['source'], 'department' => $r['department'],
+                         'qty' => $r['qty'], 'rate' => $r['rate'], 'amount' => $r['amount'], 'note' => $r['note']];
+               }, $d['rows'])];
+    $tong += $d['total'];
+  }
+  return ['sheets' => $bang, 'total' => round($tong, 1)];
+}
+
+function shLuongDau(array $du): string { return md5(json_encode($du['sheets'], JSON_UNESCAPED_UNICODE)); }
+
+/* Trạng thái gửi của một bảng, cho màn của chủ. */
+function shLuongDaGui(int $eid, string $month): ?array {
+  $st = db()->prepare('SELECT total, sig, published_at, seen_at FROM payroll_published WHERE employee_id = ? AND month = ?');
+  $st->execute([$eid, $month]);
+  $r = $st->fetch();
+  if (!$r) return null;
+  return ['at' => (int)$r['published_at'], 'seen_at' => (int)$r['seen_at'], 'total' => (float)$r['total'],
+          'changed' => shLuongDau(shBangLuongDu($eid, $month)) !== $r['sig']];
 }

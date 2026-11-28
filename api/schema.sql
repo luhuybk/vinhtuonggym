@@ -522,3 +522,19 @@ CREATE TABLE IF NOT EXISTS member_cards (
   created_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_card_member ON member_cards(member_id);
+
+/* Bảng lương đã cho nhân viên xem ("Lương của tôi"). Lưu NGUYÊN bảng lúc
+   bấm gửi, không tính lại: chấm công sửa sau đó thì nhân viên vẫn thấy đúng
+   con số chủ đã duyệt, tới khi chủ gửi lại. sig = dấu của bảng lúc gửi, để
+   màn của chủ biết "đã sửa sau khi gửi". */
+CREATE TABLE IF NOT EXISTS payroll_published (
+  employee_id  INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  month        TEXT    NOT NULL,
+  data         TEXT    NOT NULL,
+  total        REAL    NOT NULL DEFAULT 0,
+  sig          TEXT    NOT NULL DEFAULT '',
+  published_at INTEGER NOT NULL,
+  published_by INTEGER,
+  seen_at      INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (employee_id, month)
+);

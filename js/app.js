@@ -124,6 +124,14 @@ const App = {
               !(st.departments || []).some(d => d.id === this.boPhan)) this.boPhan = null;
           view.innerHTML = Views.home(st, this.boPhan, f);
           this.theoDoiHome(st, f);
+          /* Có bảng lương mới chưa xem: báo ngay ở màn đầu, khỏi phải nhớ vào Thêm. */
+          API.call('my_payslips').then(r => {
+            const m = (r.rows || []).find(x => !x.seen);
+            const w = view.querySelector('.wrap');
+            if (m && w && this.tab === 'home' && !w.querySelector('.luongmoi'))
+              w.insertAdjacentHTML('afterbegin', `<button class="card luongmoi" data-act="luongThang" data-id="${m.month}">
+                💰 <b>Có bảng lương tháng ${Number(m.month.slice(5))}</b><span class="dim">Bấm để xem ›</span></button>`);
+          }).catch(() => {});
           break;
         }
         case 'punch': {
@@ -168,6 +176,13 @@ const App = {
         case 'more':
           view.innerHTML = Views.more();
           break;
+        case 'luongToi': {
+          const ds = (await API.call('my_payslips')).rows;
+          if (!ds.some(r => r.month === this.luongThang)) this.luongThang = ds.length ? ds[0].month : null;
+          this.data.luong = this.luongThang ? await API.call('my_payslip', {month: this.luongThang}) : null;
+          view.innerHTML = Views.luongToi(ds, this.luongThang, this.data.luong);
+          break;
+        }
         case 'doiMatKhau':
           view.innerHTML = Views.doiMatKhau();
           break;
@@ -239,6 +254,7 @@ const App = {
           /* Máy chủ trả về bảng nó thật sự mở — có thể khác bảng mình xin,
              ví dụ đổi sang người khác thì bên cũ không còn nữa. */
           this.payBp = this.data.pay.department_id;
+          this.data.pay.status = (await API.call('payroll_status', {month: this.data.pay.month}).catch(() => ({}))).status || {};
           view.innerHTML = Views.payroll(this.data.pay, ds);
           this.wireMonth();
           this.wirePayroll();
@@ -290,7 +306,7 @@ const App = {
        thấy không tab nào sáng, tưởng app hỏng. Màn nào không có trong bảng
        này và không phải tab thì thuộc "Thêm". */
     const cha = {member:'members', memberEdit:'members', renew:'members', addon:'members',
-                 memImport:'members', giaoca:'pos', gcDone:'pos',
+                 memImport:'members', giaoca:'pos', gcDone:'pos', luongToi:'more',
                  attEdit: API.isManager() ? 'more' : 'me'};
     const sang = items.some(i => i.id === this.tab) ? this.tab : (cha[this.tab] || 'more');
 
@@ -355,6 +371,11 @@ const App = {
     if (act === 'payAdd')      return this.payAdd(el.dataset.source);
     if (act === 'payCopy')     return this.payCopy();
     if (act === 'sharePay')    return this.sharePay();
+    if (act === 'payPublish')  return this.payPublish(el, false);
+    if (act === 'payPublishAll') return this.payPublish(el, true);
+    if (act === 'payUnpublish') return this.payUnpublish(el);
+    if (act === 'luongThang'){ this.luongThang = el.dataset.id; return this.go('luongToi'); }
+    if (act === 'luongAnh')    return this.luongAnh(Number(el.dataset.id));
     if (act === 'payDel')      return this.payDel(el);
     if (act === 'payLabel' || act === 'payQty' || act === 'payRate')
       return this.payEdit(el, act);
@@ -914,6 +935,36 @@ const App = {
       const kq = await guiAnh(cv, ten);
       if (kq === 'downloaded') toast('Đã tải ảnh bảng lương về máy', 'ok');
       else if (kq === 'shared') toast('Đã gửi', 'ok');
+    }catch(e){ toast(e.message, 'bad'); }
+  },
+
+  async payPublish(el, all){
+    const d = this.data.pay;
+    if (all && !this.hoiLai(el, `Gửi bảng lương tháng ${Number(d.month.slice(5))} cho mọi người? Bấm lần nữa`, el.textContent)) return;
+    try{
+      const r = await API.call('payroll_publish', {employee_id: d.employee.id, month: d.month, all: all ? 1 : 0});
+      toast(all ? `Đã gửi cho ${r.count} người` : `Đã gửi cho ${d.employee.name}`, 'ok');
+      await this.render();
+    }catch(e){ toast(e.message, 'bad'); }
+  },
+
+  async payUnpublish(el){
+    if (!this.hoiLai(el, 'Nhân viên sẽ không thấy nữa — bấm lần nữa', 'Thu lại')) return;
+    try{
+      await API.call('payroll_unpublish', {employee_id: this.data.pay.employee.id, month: this.data.pay.month});
+      toast('Đã thu lại', 'ok');
+      await this.render();
+    }catch(e){ toast(e.message, 'bad'); }
+  },
+
+  /* Nhân viên lưu ảnh bảng lương của mình — cùng mẫu ảnh chủ vẫn gửi. */
+  async luongAnh(i){
+    try{
+      const b = this.data.luong.sheets[i];
+      const cv = veBangLuong(b, this.tenQuan || '');
+      const ten = `luong-${khongDau(b.employee.name)}${b.split ? '-' + khongDau(b.department) : ''}-${b.month}.png`;
+      const kq = await guiAnh(cv, ten);
+      if (kq === 'downloaded') toast('Đã tải ảnh về máy', 'ok');
     }catch(e){ toast(e.message, 'bad'); }
   },
 
