@@ -1575,6 +1575,17 @@ Object.assign(App, {
         view.innerHTML = Views.debts(r.rows);
         break;
       }
+      case 'loiLog': {
+        if (!API.isManager()){ this.tab = 'members'; return this.renderGym(view); }
+        const r = await API.call('loi_log');
+        view.innerHTML = `<div class="wrap">
+          <button class="lui" data-act="tab" data-id="more">‹ Thêm</button>
+          <h2>Lỗi máy chủ</h2>
+          <p class="dim" style="margin:2px 0 12px">PHP ${esc(r.php)} · SQLite ${esc(r.sqlite)} — gặp lỗi thì chụp màn này gửi người sửa.</p>
+          <div class="list">${r.rows.length ? r.rows.map(x => `<div class="item"><code style="white-space:pre-wrap;word-break:break-word;font-size:12px">${esc(x)}</code></div>`).join('')
+            : '<div class="item"><span class="muted">Chưa có lỗi nào.</span></div>'}</div></div>`;
+        break;
+      }
       case 'cards': {
         if (!API.isManager()){ this.tab = 'members'; return this.renderGym(view); }
         view.innerHTML = Views.cards(await API.call('card_list'));

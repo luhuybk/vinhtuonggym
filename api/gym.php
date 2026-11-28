@@ -1885,6 +1885,15 @@ case 'card_review': {
   out(['ok' => true]);
 }
 
+/* Chủ xem các lỗi máy chủ gần đây (api/data/loi.log) — chụp gửi người sửa. */
+case 'loi_log': {
+  shRequireManager();
+  $f = (defined('SH_DB_FILE') ? dirname(SH_DB_FILE) : __DIR__ . '/data') . '/loi.log';
+  $ds = is_file($f) ? array_slice(file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [], -40) : [];
+  out(['ok' => true, 'rows' => array_reverse($ds), 'php' => PHP_VERSION,
+       'sqlite' => (string)db()->query('SELECT sqlite_version()')->fetchColumn()]);
+}
+
 /* ===== bộ phận ===== */
 
 case 'dept_save': {

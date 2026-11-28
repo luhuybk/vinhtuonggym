@@ -16,13 +16,17 @@ const crypto = require('crypto');
 const dir  = __dirname;
 const DIST = path.join(dir, 'dist');
 const read = p => fs.readFileSync(path.join(dir, p), 'utf8');
+/* index.html gốc mang sẵn ?v=… (do chính file này gắn). Bỏ đi trước khi
+   tính mã phiên bản, không thì mỗi lần chạy mã lại tự đổi. */
+const boV = s => s.replace(/((?:href|src)="(?:css|js)\/[^"?]+)\?v=[^"]*"/g, '$1"');
+const readSrc = p => p === 'index.html' ? boV(read(p)) : read(p);
 
 const JS = ['js/api.js', 'js/anh.js', 'js/views.js', 'js/app.js', 'js/gym.js'];
 
 /* ---------- mã phiên bản: đổi khi và chỉ khi mã nguồn đổi ---------- */
 const srcFiles = ['index.html', 'css/style.css', ...JS];
 const VERSION = crypto.createHash('sha1')
-  .update(srcFiles.map(read).join('\0')).digest('hex').slice(0, 8);
+  .update(srcFiles.map(readSrc).join('\0')).digest('hex').slice(0, 8);
 
 /* ---------- kiểm cú pháp trước khi đóng gói ----------
    Thà dừng ở đây còn hơn để một dấu ngoặc thiếu biến thành trang trắng
@@ -46,8 +50,12 @@ const copy = rel => put(rel, fs.readFileSync(path.join(dir, rel)));
 
 /* Gắn ?v= vào css/js để trình duyệt không dùng bản cũ sau khi cập nhật —
    nhân viên không ai biết bấm Ctrl+F5, và bảo họ làm vậy cũng vô ích. */
-put('index.html', read('index.html').replace(
-  /(href|src)="((?:css|js)\/[^"]+)"/g, (_, a, p) => `${a}="${p}?v=${VERSION}"`));
+const coV = boV(read('index.html')).replace(
+  /(href|src)="((?:css|js)\/[^"]+)"/g, (_, a, p) => `${a}="${p}?v=${VERSION}"`);
+put('index.html', coV);
+/* Web chạy thẳng từ gốc repo (Hostinger kéo từ GitHub), nên index.html ở
+   gốc cũng phải mang ?v= mới — chạy build.js trước mỗi lần commit. */
+if (read('index.html') !== coV) fs.writeFileSync(path.join(dir, 'index.html'), coV);
 
 for (const f of ['css/style.css', ...JS, 'manifest.webmanifest', 'icon.svg']) copy(f);
 

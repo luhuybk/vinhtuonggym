@@ -1023,6 +1023,7 @@ more(){
     ['closeDay',  '🗂', 'Lịch sử chốt ca theo ngày'],
     ['debts',     '📒', 'Công nợ khách'],
     ['cards',     '🎓', 'Duyệt thẻ HSSV'],
+    ['loiLog',    '🩺', 'Lỗi máy chủ (để báo người sửa)'],
     ['goods',     '🥤', 'Hàng hoá & tồn kho'],
     ['packs',     '🎫', 'Gói tập & dịch vụ'],
     ['me',        '📋', 'Công của tôi'],

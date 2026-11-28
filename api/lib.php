@@ -8,6 +8,9 @@
    đổi giờ hệ thống trên điện thoại là chuyện năm giây.
    ============================================================ */
 declare(strict_types=1);
+/* Cảnh báo lặt vặt của PHP mà in ra màn hình thì chen vào giữa JSON, app
+   đọc không được. Ẩn đi — lỗi thật đã có shGhiLoi / shTraLoi bên dưới. */
+@ini_set('display_errors', '0');
 
 /* Báo lỗi rồi dừng. index.php có out() riêng để trả JSON; cron.php
    không có, thì trả chữ thường cho người đọc bằng mắt. */
@@ -18,6 +21,35 @@ function shFail(string $msg, int $code = 500) {
   echo $msg;
   exit;
 }
+
+/* Lỗi không ai bắt (truy vấn hỏng, hết bộ nhớ…): trước đây PHP trả trang
+   lỗi HTML, app chỉ báo được "Máy chủ trả về dữ liệu lạ (500)" — không ai
+   biết hỏng ở đâu. Giờ trả JSON kèm câu lỗi + chỗ hỏng để chụp màn hình
+   gửi lại, và ghi thêm vào api/data/loi.log (thư mục đã chặn tải). */
+function shGhiLoi(string $chu): void {
+  $f = defined('SH_DB_FILE') ? dirname(SH_DB_FILE) : __DIR__ . '/data';
+  @file_put_contents($f . '/loi.log', date('Y-m-d H:i:s') . ' ' . ($_SERVER['REQUEST_URI'] ?? '') . ' '
+    . (isset($GLOBALS['action']) ? '[' . $GLOBALS['action'] . '] ' : '') . $chu . "\n", FILE_APPEND);
+}
+function shTraLoi(string $chu): void {
+  if (!headers_sent()) {
+    http_response_code(500);
+    header('Content-Type: application/json; charset=utf-8');
+  }
+  echo json_encode(['ok' => false, 'code' => 'server_error', 'error' => 'Máy chủ gặp lỗi: ' . $chu], JSON_UNESCAPED_UNICODE);
+}
+set_exception_handler(function (Throwable $e) {
+  $chu = $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')';
+  shGhiLoi(get_class($e) . ': ' . $chu);
+  shTraLoi($chu);
+});
+register_shutdown_function(function () {
+  $l = error_get_last();
+  if (!$l || !in_array($l['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true)) return;
+  $chu = $l['message'] . ' (' . basename($l['file']) . ':' . $l['line'] . ')';
+  shGhiLoi('FATAL: ' . $chu);
+  if (!headers_sent()) { while (ob_get_level()) ob_end_clean(); shTraLoi($chu); }
+});
 
 /* ---------------- cấu hình ---------------- */
 
