@@ -845,3 +845,16 @@ button.ctdong:hover{background:var(--bg3)}
 .dndong .dntt{text-align:right;font-variant-numeric:tabular-nums;color:var(--tx2);font-weight:600;font-size:14px}
 .dnket{margin-bottom:10px}
 .dndong .dnso{background:var(--bg3);border:1px solid var(--line);border-radius:8px;color:var(--tx);min-width:0}
+
+/* Món hết hàng: mờ ở màn Hàng hoá và ở quầy (vẫn bấm được — bán khi vừa
+   nhập về mà chưa kịp ghi kho). Nút × xoá món / gói. */
+.spkeo.hethang .nutmo, .sp button.hethang{opacity:.42}
+.spkeo .xoa, .goirow .xoa{flex:none}
+.xoa.hoi{font-size:12px;color:var(--bad);white-space:nowrap}
+/* Nút × của gói nằm cạnh ô "dùng", không rớt xuống dòng riêng. */
+.item.goirow{grid-template-columns:auto auto 1fr auto auto;
+             grid-template-areas:"keo ten ten dung xoa" "keo ngay bang gia gia"}
+.goirow .xoa{grid-area:xoa}
+@media (min-width:900px){
+  .item.goirow{grid-template-columns:auto 1fr auto 60px auto auto auto;grid-template-areas:"keo ten ngay bang gia dung xoa"}
+}

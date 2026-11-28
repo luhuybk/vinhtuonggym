@@ -815,7 +815,7 @@ pos(d, products, cat){
   /* Chưa ai nhận ca thì máy quầy chưa bán được (máy chủ cũng chặn). Chủ /
      quản lý không bị khoá. */
   const khoa = !nhan && !API.isManager();
-  const o = p => `<button data-act="posAdd" data-id="${p.id}">
+  const o = p => `<button data-act="posAdd" data-id="${p.id}"${p.stock <= 0 ? ' class="hethang"' : ''}>
       <b>${esc(p.name)}</b><span>${p.price ? tienK(p.price) : '<em>chưa có giá</em>'}</span>
       <i class="${p.stock <= 0 ? 'het' : p.stock <= 3 ? 'it' : ''}">còn ${p.stock}</i>
       <u class="sl" data-sl="${p.id}" hidden></u>
@@ -1457,13 +1457,13 @@ goods(rows, groups){
   /* Mỗi mục một khung. Món nằm trong khung theo đúng thứ tự hiện ở quầy;
      nắm ⋮⋮ để kéo lên xuống hoặc sang khung khác. Danh sách món viết liền
      không khoảng trắng để khung trống còn khớp :empty (hiện chữ "kéo vào"). */
-  const mon = p => `<div class="item spkeo" data-id="${p.id}"><span class="keo" title="Kéo để đổi chỗ">⋮⋮</span><button class="grow nutmo" data-act="prodOpen" data-id="${p.id}">
+  const mon = p => `<div class="item spkeo${p.stock <= 0 ? ' hethang' : ''}" data-id="${p.id}"><span class="keo" title="Kéo để đổi chỗ">⋮⋮</span><button class="grow nutmo" data-act="prodOpen" data-id="${p.id}">
       <div class="grow"><b>${esc(p.name)}</b> ${p.active ? '' : '<span class="badge">đã ẩn</span>'}
         ${p.sell ? '' : '<span class="badge">đồ dùng</span>'} ${p.count_shift ? '' : '<span class="badge">không đếm</span>'}
         <div class="dim">${p.sell ? 'bán ' + (p.price ? dong(p.price) : '<span style="color:var(--warn)">chưa có giá</span>') : 'không bán'}
           ${p.cost ? ' · nhập ' + dong(p.cost) : ''}</div></div>
       <span class="badge ${p.stock < 0 ? 'bad' : p.stock <= 3 ? 'warn' : ''}">tồn ${p.stock}</span>
-    </button></div>`;
+    </button><button class="xoa" data-act="prodDel" data-id="${p.id}" title="Xoá món">×</button></div>`;
   return `<div class="wrap">
     <div class="row" style="margin-bottom:12px">
       <h2 class="grow">Hàng hoá & đồ dùng</h2>
@@ -1471,7 +1471,8 @@ goods(rows, groups){
       <button class="btn pri nho" data-act="prodOpen" data-id="0">+ Món</button>
     </div>
     <p class="dim" style="margin:-4px 0 12px">Nắm <b>⋮⋮</b> để kéo đổi thứ tự — kéo món lên xuống, sang mục khác, hoặc kéo cả mục.
-      Quầy và bước đếm hàng khi giao ca xếp đúng theo thứ tự này. Bấm vào tên mục để đổi tên.</p>
+      Quầy và bước đếm hàng khi giao ca xếp đúng theo thứ tự này. Bấm vào tên mục để đổi tên.
+      Món hết hàng hiện mờ. <b>×</b> để xoá hẳn món hoặc cả mục — hoá đơn cũ vẫn giữ tên món.</p>
     <div class="dsnhom" id="hangDs">${groups.map(g => {
       const ds = rows.filter(p => p.category === g.name);
       return `<div class="card grp nhomkeo" data-gid="${g.id}">
@@ -1480,7 +1481,7 @@ goods(rows, groups){
           <input class="o oten grow gten" data-gid="${g.id}" value="${esc(g.name)}" aria-label="Tên mục">
           <span class="dim">${ds.length} món</span>
           <button class="btn ghost nho" data-act="prodOpen" data-id="0" data-cat="${esc(g.name)}">+ Món</button>
-          ${ds.length ? '' : `<button class="xoa" data-act="grpDel" data-id="${g.id}" title="Xoá mục trống">×</button>`}
+          <button class="xoa" data-act="grpDel" data-id="${g.id}" data-n="${ds.length}" title="Xoá mục">×</button>
         </div>
         <div class="list dssp" data-trong="Kéo món vào đây">${ds.map(mon).join('')}</div>
       </div>`; }).join('')}</div>
@@ -1539,13 +1540,14 @@ packs(rows, groups){
       <label class="nho2 gialb"><input class="o num pk${g.price || g.kind !== 'goi' ? '' : ' thieu'}" data-k="price" inputmode="numeric"
              value="${oTien(g.price)}" placeholder="${g.kind === 'goi' ? 'giá' : 'miễn phí'}"> đ</label>
       <label class="nho2 dunglb" title="Đang dùng"><input type="checkbox" class="pk" data-k="active" ${g.active ? 'checked' : ''}> dùng</label>
+      <button class="xoa" data-act="packDel" data-id="${g.id}" title="Xoá gói">×</button>
     </div>`;
   const goi = rows.filter(g => g.kind === 'goi');
   const dv  = rows.filter(g => g.kind !== 'goi');
   return `<div class="wrap">
     <h2 style="margin-bottom:6px">Gói tập & dịch vụ</h2>
     <p class="dim" style="margin:0 0 12px">Sửa xong ô nào là tự lưu. Đổi giá không ảnh hưởng người đã đóng trước đó.
-      Bỏ dấu “dùng” để ẩn khỏi màn bán.</p>
+      Bỏ dấu “dùng” để ẩn khỏi màn bán, <b>×</b> để xoá hẳn — khách đã đăng ký gói đó vẫn giữ nguyên lịch sử.</p>
 
     <div class="row" style="margin:14px 0 8px"><h3 class="muc grow" style="margin:0">Gói tập</h3>
       <button class="btn pri nho" data-act="grpNew" data-k="goi">+ Mục</button></div>
@@ -1558,7 +1560,7 @@ packs(rows, groups){
           <span class="keo keonhom" title="Kéo để đổi thứ tự mục">⋮⋮</span>
           <input class="o oten grow gten" data-gid="${gr.id}" value="${esc(gr.name)}" aria-label="Tên mục">
           <button class="btn ghost nho" data-act="packNew" data-k="goi" data-grp="${esc(gr.name)}">+ Gói</button>
-          ${ds.length ? '' : `<button class="xoa" data-act="grpDel" data-id="${gr.id}" title="Xoá mục trống">×</button>`}
+          <button class="xoa" data-act="grpDel" data-id="${gr.id}" data-n="${ds.length}" title="Xoá mục">×</button>
         </div>
         <div class="list dsgoi" data-trong="Kéo gói vào đây">${ds.map(dong1).join('')}</div>
       </div>`; }).join('')}</div>
@@ -2743,8 +2745,20 @@ Object.assign(App, {
         }catch(e){ toast(e.message, 'bad'); }
       },
       grpDel: async () => {
-        if (!this.hoiLai(el, '✓?', '×')) return;
-        try{ await API.call('group_del', {id}); toast('Đã xoá mục', 'ok'); this.data.packs = null; this.data.goods = null; this.render(); }
+        const n = Number(el.dataset.n) || 0, loai = this.tab === 'goods' ? 'món' : 'gói';
+        if (!this.hoiLai(el, n ? `Xoá mục + ${n} ${loai}? Bấm lần nữa` : 'Xoá mục?', '×')) return;
+        try{ await API.call('group_del', {id, count: n}); toast(n ? `Đã xoá mục và ${n} ${loai}` : 'Đã xoá mục', 'ok');
+             this.data.packs = null; this.data.goods = null; this.render(); }
+        catch(e){ toast(e.message, 'bad'); }
+      },
+      prodDel: async () => {
+        if (!this.hoiLai(el, 'Xoá món? Bấm lần nữa', '×')) return;
+        try{ await API.call('product_del', {id}); toast('Đã xoá món', 'ok'); this.data.goods = null; this.render(); }
+        catch(e){ toast(e.message, 'bad'); }
+      },
+      packDel: async () => {
+        if (!this.hoiLai(el, 'Xoá gói? Bấm lần nữa', '×')) return;
+        try{ await API.call('package_del', {id}); toast('Đã xoá gói', 'ok'); this.data.packs = null; this.render(); }
         catch(e){ toast(e.message, 'bad'); }
       },
       khoNhap:  () => this.kho('nhap', 'khoNhap'),

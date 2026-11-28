@@ -404,6 +404,23 @@ function gTheoNgay(array $rows, string $cotTien, array &$ngay, string $khoa): vo
   }
 }
 
+/* Xoá hẳn một món / một gói. Hoá đơn, biên bản giao ca và lịch sử gói của
+   khách đều đã CHÉP tên + giá vào dòng của mình, nên vẫn đọc lại được. Chỉ
+   cắt dây nối (product_id / package_id = NULL): SQLite có thể cấp lại đúng
+   số id đó cho món thêm sau — để nguyên dây thì xoá một hoá đơn cũ sẽ cộng
+   kho nhầm sang món mới. */
+function gXoaMon(int $id): void {
+  $pdo = db();
+  $pdo->prepare('UPDATE sale_items SET product_id = NULL WHERE product_id = ?')->execute([$id]);
+  $pdo->prepare('UPDATE shift_check_items SET product_id = NULL WHERE product_id = ?')->execute([$id]);
+  $pdo->prepare('DELETE FROM stock_moves WHERE product_id = ?')->execute([$id]);
+  $pdo->prepare('DELETE FROM products WHERE id = ?')->execute([$id]);
+}
+function gXoaGoi(int $id): void {
+  db()->prepare('UPDATE memberships SET package_id = NULL WHERE package_id = ?')->execute([$id]);
+  db()->prepare('DELETE FROM packages WHERE id = ?')->execute([$id]);
+}
+
 /* ---------------- mục lớn (hàng hoá, gói tập) ---------------- */
 
 /* Các mục của một loại, theo thứ tự đã kéo. Món nào mang tên mục chưa có
@@ -1327,8 +1344,8 @@ case 'group_save': {
   out(['ok' => true, 'id' => $id]);
 }
 
-/* Chỉ xoá được mục trống — món trong mục phải kéo sang mục khác trước, để
-   không có món nào tự dưng đổi mục mà chủ không hay. */
+/* Xoá mục kèm mọi món / gói trong mục (kể cả cái đã ẩn). Máy đã hỏi lại
+   chủ "xoá cả N món?" trước khi gửi. */
 case 'group_del': {
   $u  = shRequireManager();
   $id = (int)inp('id', 0);
@@ -1340,10 +1357,45 @@ case 'group_del': {
                                           : "SELECT COUNT(*) FROM packages WHERE kind = 'goi' AND grp = ?");
   $st->execute([$g['name']]);
   $n = (int)$st->fetchColumn();
-  if ($n > 0) out(['ok' => false, 'error' => "Mục \"{$g['name']}\" còn $n " . ($g['kind'] === 'sp' ? 'món' : 'gói')
-                                          . ' (kể cả món đã ẩn). Kéo sang mục khác rồi mới xoá được.'], 409);
-  db()->prepare('DELETE FROM catalog_groups WHERE id = ?')->execute([$id]);
-  shAudit((int)$u['id'], 'group_del', "{$g['kind']} {$g['name']}");
+  /* Máy gửi kèm số món nó đã hỏi lại chủ. Lệch (vừa có người thêm món vào
+     mục) thì không xoá — chủ chỉ đồng ý xoá đúng những gì đã thấy. */
+  if ($n > 0 && (int)inp('count', -1) !== $n)
+    out(['ok' => false, 'error' => "Mục \"{$g['name']}\" có $n " . ($g['kind'] === 'sp' ? 'món' : 'gói') . ' (kể cả cái đã ẩn) — tải lại rồi xoá.'], 409);
+  $pdo = db();
+  $pdo->beginTransaction();
+  $st = $pdo->prepare($g['kind'] === 'sp' ? 'SELECT id FROM products WHERE category = ?'
+                                          : "SELECT id FROM packages WHERE kind = 'goi' AND grp = ?");
+  $st->execute([$g['name']]);
+  foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $x) $g['kind'] === 'sp' ? gXoaMon((int)$x) : gXoaGoi((int)$x);
+  $pdo->prepare('DELETE FROM catalog_groups WHERE id = ?')->execute([$id]);
+  $pdo->commit();
+  shAudit((int)$u['id'], 'group_del', "{$g['kind']} {$g['name']} · xoá kèm $n");
+  out(['ok' => true, 'deleted' => $n]);
+}
+
+case 'product_del': {
+  $u  = shRequireManager();
+  $st = db()->prepare('SELECT name FROM products WHERE id = ?');
+  $st->execute([(int)inp('id', 0)]);
+  $ten = $st->fetchColumn();
+  if ($ten === false) out(['ok' => false, 'error' => 'Không tìm thấy món này.'], 404);
+  db()->beginTransaction();
+  gXoaMon((int)inp('id', 0));
+  db()->commit();
+  shAudit((int)$u['id'], 'product_del', (string)$ten);
+  out(['ok' => true]);
+}
+
+case 'package_del': {
+  $u  = shRequireManager();
+  $st = db()->prepare('SELECT name FROM packages WHERE id = ?');
+  $st->execute([(int)inp('id', 0)]);
+  $ten = $st->fetchColumn();
+  if ($ten === false) out(['ok' => false, 'error' => 'Không tìm thấy gói này.'], 404);
+  db()->beginTransaction();
+  gXoaGoi((int)inp('id', 0));
+  db()->commit();
+  shAudit((int)$u['id'], 'package_del', (string)$ten);
   out(['ok' => true]);
 }
 
