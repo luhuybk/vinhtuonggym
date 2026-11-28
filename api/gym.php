@@ -334,7 +334,7 @@ function gDrawerItems(?int $closeId, array $u): array {
              'method' => $r['method'], 'at' => (int)$r['created_at'], 'who' => $r['who'],
              'what' => ($r['method'] === 'debt' ? 'Ghi nợ ' . $r['member'] . ': ' : '') . (string)$r['what'],
              'member_id' => $r['member_id'] !== null ? (int)$r['member_id'] : null,
-             'can_del' => $ql || ($r['close_id'] === null && (int)$r['employee_id'] === (int)$u['id'])];
+             'can_del' => $ql];
 
   $sql = "SELECT m.id, m.price, m.method, m.created_at, m.employee_id, m.close_id, m.package_name,
                  m.member_id, mb.name member, e.name who
@@ -361,7 +361,7 @@ function gDrawerItems(?int $closeId, array $u): array {
     $ra[] = ['type' => 'debtpay', 'id' => (int)$r['id'], 'amount' => (int)$r['amount'],
              'method' => $r['method'], 'at' => (int)$r['created_at'], 'who' => $r['who'],
              'what' => $r['member'] . ' trả nợ', 'member_id' => (int)$r['member_id'],
-             'can_del' => $ql || ($r['close_id'] === null && (int)$r['employee_id'] === (int)$u['id'])];
+             'can_del' => $ql];
 
   $sql = "SELECT c.id, c.at, c.shift_name, c.cash_expected, c.cash_counted, e.name who
             FROM shift_checks c LEFT JOIN employees e ON e.id = c.employee_id
@@ -774,7 +774,7 @@ case 'member_get': {
   $no = array_map(function ($r) use ($u) {
     return ['type' => $r['t'], 'id' => (int)$r['id'], 'amount' => (int)$r['amount'], 'at' => (int)$r['at'],
             'who' => $r['who'], 'what' => (string)$r['what'],
-            'can_del' => gLaQuanLy($u) || ($r['close_id'] === null && (int)$r['employee_id'] === (int)$u['id'])];
+            'can_del' => gLaQuanLy($u)];
   }, $st->fetchAll());
   $the = [];
   if (gLaQuanLy($u)) {
@@ -1582,8 +1582,12 @@ case 'sale_add': {
        'member' => $khach ? $khach['name'] : null]);
 }
 
+/* Huỷ đơn bán hàng / khoản khách trả nợ: chỉ chủ / quản lý. Máy quầy bán
+   xong tự huỷ đơn là tiền ra khỏi két mà không ai biết. Bấm nhầm thì báo
+   quản lý huỷ. */
 case 'sale_del': {
   $u  = shRequireUser();
+  if (!gLaQuanLy($u)) out(['ok' => false, 'error' => 'Huỷ đơn bán hàng cần quản lý — bấm nhầm thì báo quản lý huỷ.'], 403);
   $id = (int)inp('id', 0);
   $st = db()->prepare('SELECT * FROM sales WHERE id = ?');
   $st->execute([$id]);
@@ -2120,6 +2124,7 @@ case 'debt_pay': {
 
 case 'debt_pay_del': {
   $u  = shRequireUser();
+  if (!gLaQuanLy($u)) out(['ok' => false, 'error' => 'Huỷ khoản trả nợ cần quản lý.'], 403);
   $st = db()->prepare('SELECT * FROM debt_payments WHERE id = ?');
   $st->execute([(int)inp('id', 0)]);
   $p = $st->fetch();
