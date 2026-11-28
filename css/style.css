@@ -830,3 +830,18 @@ button.ctdong:hover{background:var(--bg3)}
 .anhthe.to{max-width:100%;max-height:none;cursor:zoom-out}
 .card.thehs{display:flex;flex-direction:column;gap:6px}
 .zalothe{margin:10px 0;padding:10px 12px;border-radius:10px;background:rgba(0,104,255,.10);border:1px solid rgba(0,104,255,.35);font-size:14px}
+
+/* Bảng đếm tiền nhanh ở Quầy */
+.card.demnhanh summary{display:flex;align-items:center;gap:10px;justify-content:space-between;cursor:pointer;list-style:none}
+.card.demnhanh summary::-webkit-details-marker{display:none}
+.card.demnhanh summary::after{content:'›';color:var(--tx3);transition:transform .15s}
+.card.demnhanh[open] summary::after{transform:rotate(90deg)}
+.card.demnhanh summary .dim{margin-left:auto}
+.dnbang{display:flex;flex-direction:column;gap:6px;margin:12px 0}
+.dndong{display:grid;grid-template-columns:58px 38px minmax(48px,1fr) 38px minmax(86px,auto);gap:6px;align-items:center}
+.dndong .mg{font-weight:700;font-variant-numeric:tabular-nums}
+.dndong .nutsl{width:38px;height:38px;font-size:18px}
+.dndong .dnso{width:100%;text-align:center;font-size:17px;font-weight:600;padding:7px 4px;font-variant-numeric:tabular-nums}
+.dndong .dntt{text-align:right;font-variant-numeric:tabular-nums;color:var(--tx2);font-weight:600;font-size:14px}
+.dnket{margin-bottom:10px}
+.dndong .dnso{background:var(--bg3);border:1px solid var(--line);border-radius:8px;color:var(--tx);min-width:0}

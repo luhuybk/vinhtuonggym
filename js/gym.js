@@ -82,6 +82,11 @@ const nhanThem = m => (m.od && m.od.n ? `<span class="badge ${m.od.n >= m.od.max
   + (m.student && m.student.status === 'pending' ? '<span class="badge">🎓 chờ duyệt</span> ' : '')
   + (m.student && m.student.status === 'rejected' ? '<span class="badge bad">🎓 thẻ bị từ chối</span> ' : '');
 
+/* Các loại tờ, từ lớn tới nhỏ — dùng chung cho bảng đếm ở Quầy và màn
+   nhận / chốt ca / rút két. */
+const MENH_GIA = [500000, 200000, 100000, 50000, 20000, 10000, 5000, 2000, 1000];
+const tongTo = to => MENH_GIA.reduce((s, v) => s + (parseInt((to || {})[v], 10) || 0) * v, 0);
+
 /* Thu nhỏ ảnh (thẻ HSSV) về tối đa 1280px, JPEG — ~150KB thay vì 3-4MB. */
 function thuNhoAnh(nguon, rong, cao){
   const k = Math.min(1, 1280 / Math.max(rong, cao));
@@ -798,6 +803,8 @@ pos(d, products, cat){
           ${API.isManager() && !nhan ? `<button class="btn nho" data-act="tab" data-id="rutKet" style="margin-top:10px">💵 Rút két cuối ngày ›</button>` : ''}
         </div>
 
+        ${Views.demNhanh(App.demTo || {}, k.expected_cash, !!nhan, App.demMo)}
+
         <div id="cart"></div>
 
         <details class="card chi" ${App.moChi ? 'open' : ''} ${khoa ? 'hidden' : ''}>
@@ -834,6 +841,34 @@ pos(d, products, cat){
     </div>
     <div id="gioNoi"></div>
   </div>`;
+},
+
+/* Bảng đếm tiền nhanh ở Quầy: đếm từng loại tờ (bấm +/− theo từng tờ
+   cầm trên tay, hoặc gõ số tờ), máy cộng và so với số tiền máy tính —
+   thay cho đếm xong ghi tay ra giấy rồi cộng nhẩm. Số đếm giữ lại trên
+   máy này; bấm "Dùng số này" là mang sang màn nhận / chốt ca. */
+demNhanh(to, phaiCo, nhan, mo){
+  const tong = tongTo(to);
+  return `<details class="card demnhanh" id="demNhanh" ${mo ? 'open' : ''}>
+    <summary><b>🧮 Đếm tiền trong két</b><span class="dim" id="dnTom">${tong ? dong(tong) : 'đếm từng loại tờ'}</span></summary>
+    <div class="dnbang">${MENH_GIA.map(v => { const n = parseInt(to[v], 10) || 0;
+      return `<div class="dndong">
+        <span class="mg">${tienK(v)}</span>
+        <button class="nutsl" data-act="dnCong" data-v="${v}" data-d="-1" aria-label="Bớt một tờ">−</button>
+        <input class="dnso" data-v="${v}" inputmode="numeric" value="${n || ''}" placeholder="0" aria-label="Số tờ ${tienK(v)}">
+        <button class="nutsl" data-act="dnCong" data-v="${v}" data-d="1" aria-label="Thêm một tờ">+</button>
+        <b class="dntt" data-tt="${v}">${n ? dong(n * v) : ''}</b>
+      </div>`; }).join('')}</div>
+    <div class="kebang dnket">
+      <div class="kdong tong"><span>Đếm được</span><b id="dnTong">${dong(tong)}</b></div>
+      <div class="kdong"><span>Máy tính — phải có</span><b>${dong(phaiCo)}</b></div>
+      <div class="kdong"><span>Chênh lệch</span><span id="dnLech">${tong ? lechTien(tong - phaiCo) : '—'}</span></div>
+    </div>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <button class="btn ghost nho" data-act="dnXoa">Xoá hết</button>
+      <button class="btn pri grow" data-act="dnDung">${nhan ? 'Dùng số này để chốt ca ›' : 'Dùng số này để nhận ca ›'}</button>
+    </div>
+  </details>`;
 },
 
 /* Danh sách các khoản trong một két — dùng ở quầy và ở biên bản chốt. */
@@ -1058,10 +1093,10 @@ giaoCa(d, gc){
 
 /* Ô đếm theo từng loại tờ — nhận / chốt ca và rút két dùng chung. */
 demTo(gc){
-  const TO = [500000, 200000, 100000, 50000, 20000, 10000, 5000, 2000, 1000];
-  return `<details class="card dem" ${gc.to ? 'open' : ''}>
+  /* Mở sẵn: đếm theo tờ là cách đúng, gõ thẳng tổng là cách dễ sai. */
+  return `<details class="card dem" open>
       <summary>Đếm theo từng loại tờ</summary>
-      <div class="menh">${TO.map(v => { const n = parseInt((gc.to || {})[v], 10) || 0;
+      <div class="menh">${MENH_GIA.map(v => { const n = parseInt((gc.to || {})[v], 10) || 0;
         return `<label class="to1"><span class="mg">${tienK(v)}</span>
           <input class="to" data-v="${v}" inputmode="numeric" value="${esc((gc.to || {})[v] || '')}" placeholder="số tờ">
           <i class="tt" data-tt="${v}">${n ? '= ' + dong(n * v) : ''}</i></label>`; }).join('')}</div>
@@ -1558,7 +1593,9 @@ Object.assign(App, {
         for (const id of Object.keys(this.cart))
           if (!p.rows.some(x => x.id === Number(id) && x.sell)) delete this.cart[id];
         if (this.posCat && !p.rows.some(x => x.sell && x.category === this.posCat)) this.posCat = '';
+        if (this.demTo === undefined) this.docDemTien();
         view.innerHTML = Views.pos(d, p.rows, this.posCat);
+        this.noiDemNhanh();
         this.veGio();
         break;
       }
@@ -1606,8 +1643,10 @@ Object.assign(App, {
         if (!API.isManager()){ this.tab = 'pos'; return this.renderGym(view); }
         this.data.pos = await API.call('drawer');
         const k = this.data.pos.drawer;
-        if (!this.gc || this.gc.mode !== 'rut')
-          this.gc = {mode: 'rut', dem: '', de: k.float_cash ? oTien(k.float_cash) : '', note: '', to: null, hang: {}};
+        if (!this.gc || this.gc.mode !== 'rut'){
+          const sd = this.gcTuDem();
+          this.gc = {mode: 'rut', dem: sd.dem, de: k.float_cash ? oTien(k.float_cash) : '', note: '', to: sd.to, hang: {}};
+        }
         this.veRutKet();
         break;
       }
@@ -2014,6 +2053,57 @@ Object.assign(App, {
     }
   },
 
+  /* ---------------- bảng đếm tiền nhanh ở Quầy ---------------- */
+
+  /* Số đếm dở giữ trong máy (localStorage) — lỡ tải lại trang hay chuyển
+     màn không phải đếm lại. Quá 12 tiếng thì bỏ, đó là lượt đếm cũ. */
+  docDemTien(){
+    this.demTo = {};
+    try{
+      const x = JSON.parse(localStorage.getItem('shifthub.demtien') || 'null');
+      if (x && x.to && Date.now() - x.at < 12 * 3600e3) this.demTo = x.to;
+    }catch(e){}
+  },
+  luuDemTien(){
+    try{
+      if (tongTo(this.demTo)) localStorage.setItem('shifthub.demtien', JSON.stringify({to: this.demTo, at: Date.now()}));
+      else localStorage.removeItem('shifthub.demtien');
+    }catch(e){}
+  },
+  /* Đếm xong một lượt nhận / chốt ca / rút két thì bỏ số đếm nháp. */
+  xoaDemTien(){ this.demTo = {}; this.luuDemTien(); },
+
+  noiDemNhanh(){
+    const box = document.getElementById('demNhanh');
+    if (!box) return;
+    box.addEventListener('toggle', () => { this.demMo = box.open; });
+    box.querySelectorAll('.dnso').forEach(i => i.addEventListener('input', () => {
+      i.value = i.value.replace(/\D/g, '').slice(0, 4);
+      if (i.value === '' || i.value === '0') delete this.demTo[i.dataset.v]; else this.demTo[i.dataset.v] = i.value;
+      this.veDemNhanh();
+    }));
+  },
+  veDemNhanh(){
+    const tong = tongTo(this.demTo);
+    const phaiCo = this.data.pos.drawer.expected_cash;
+    MENH_GIA.forEach(v => {
+      const n = parseInt(this.demTo[v], 10) || 0;
+      const tt = document.querySelector(`.dntt[data-tt="${v}"]`);
+      if (tt) tt.textContent = n ? dong(n * v) : '';
+    });
+    const g = id => document.getElementById(id);
+    if (g('dnTong')) g('dnTong').textContent = dong(tong);
+    if (g('dnLech')) g('dnLech').innerHTML = tong ? lechTien(tong - phaiCo) : '—';
+    if (g('dnTom'))  g('dnTom').textContent = tong ? dong(tong) : 'đếm từng loại tờ';
+    this.luuDemTien();
+  },
+  /* Mang số đếm sang màn nhận / chốt ca (hoặc rút két). */
+  gcTuDem(mode){
+    const to = Object.keys(this.demTo || {}).length ? Object.assign({}, this.demTo) : null;
+    const dem = to ? oTien(tongTo(to)) : '';
+    return {to, dem};
+  },
+
   /* ---------------- rút két cuối ngày (quản lý) ---------------- */
 
   veRutKet(){
@@ -2049,6 +2139,7 @@ Object.assign(App, {
     try{
       this.gcRes = await API.call('drawer_rut', {counted_cash: dem, keep_cash: giu, expected_cash: k.expected_cash, note: gc.note});
       this.gc = null;
+      this.xoaDemTien();
       toast(`Đã rút ${dong(dem - giu)} · để lại ${dong(giu)}`, 'ok');
       this.go('gcDone');
     }catch(e){
@@ -2123,6 +2214,7 @@ Object.assign(App, {
             expected_cash: k.expected_cash, items, note: gc.note, mid: gc.mid ? 1 : 0, employee_id: gc.nguoi || undefined});
       this.gcRes.who = (dsNguoi(this.data.pos, gc).find(x => x.id === gc.nguoi) || {}).name || '';
       this.gc = null;
+      this.xoaDemTien();
       toast(gc.mode === 'open' ? 'Đã nhận ca' : gc.mid ? 'Đã bàn giao ca' : 'Đã chốt ca', 'ok');
       /* Trạng thái chấm công để màn "xong" gợi ý chấm công vào / ra. */
       try{ this.data.status = await API.call('my_status'); }catch(e){}
@@ -2426,10 +2518,35 @@ Object.assign(App, {
       impPreview: () => this.nhapDs(true),
       impSave:    () => this.nhapDs(false),
 
+      /* bảng đếm tiền nhanh */
+      dnCong: () => {
+        const v = el.dataset.v;
+        const n = Math.max(0, (parseInt(this.demTo[v], 10) || 0) + Number(el.dataset.d));
+        if (n) this.demTo[v] = String(n); else delete this.demTo[v];
+        const i = document.querySelector(`.dnso[data-v="${v}"]`);
+        if (i) i.value = n || '';
+        this.veDemNhanh();
+      },
+      dnXoa: () => {
+        if (!tongTo(this.demTo)) return;
+        if (!this.hoiLai(el, 'Bấm lần nữa để xoá', 'Xoá hết')) return;
+        this.xoaDemTien();
+        document.querySelectorAll('.dnso').forEach(i => { i.value = ''; });
+        this.veDemNhanh();
+      },
+      dnDung: () => {
+        if (!tongTo(this.demTo)) return toast('Đếm vài loại tờ trước đã', 'warn');
+        const nhan = !!this.data.pos.drawer.received;
+        const sd = this.gcTuDem();
+        this.gc = {mode: nhan ? 'close' : 'open', step: 1, ca: 0, dem: sd.dem, de: '', note: '', to: sd.to, hang: {}, mid: false};
+        this.go('giaoca');
+      },
+
       /* quầy */
       posCat: () => {
         this.posCat = el.dataset.c;
         document.getElementById('view').innerHTML = Views.pos(this.data.pos, this.data.products, this.posCat);
+        this.noiDemNhanh();
         this.veGio();
       },
       posAdd: () => {
@@ -2473,7 +2590,8 @@ Object.assign(App, {
 
       /* giao ca */
       gcMo: () => {
-        this.gc = {mode: el.dataset.m, step: 1, ca: 0, dem: '', de: '', note: '', to: null, hang: {}, mid: el.dataset.mid === '1'};
+        const sd = this.gcTuDem();
+        this.gc = {mode: el.dataset.m, step: 1, ca: 0, dem: sd.dem, de: '', note: '', to: sd.to, hang: {}, mid: el.dataset.mid === '1'};
         this.go('giaoca');
       },
       gcCa: () => {
