@@ -189,6 +189,7 @@ function shMigrate(PDO $pdo): void {
   }
 
   shSeedGym3($pdo);
+  shChiConGym($pdo);
 }
 
 /* Đợt 3, một lần:
@@ -196,6 +197,31 @@ function shMigrate(PDO $pdo): void {
      còn là giờ mẫu cũ 8–14 / 14–22, chủ đã sửa tay thì để yên);
    - chia gói tập vào hai mục "Khách thường" / "Học sinh sinh viên";
    - dựng mục lớn cho hàng hoá từ các nhóm đang có. */
+/* App giờ chỉ dùng cho gym (chủ chốt 28/11/2026): bỏ hai bộ phận mẫu cũ
+   "Đóng hàng" và "Barber". Công, lịch, lương đã ghi ở hai bộ phận đó
+   chuyển sang Gym để bảng cũ không mất dòng. Chạy một lần. */
+function shChiConGym(PDO $pdo): void {
+  $st = $pdo->query("SELECT value FROM settings WHERE key = 'seed_chi_gym'");
+  if ($st->fetchColumn()) return;
+  $gym = (int)$pdo->query("SELECT id FROM departments WHERE name = 'Gym' ORDER BY id LIMIT 1")->fetchColumn();
+  if ($gym) {
+    $bo = $pdo->query("SELECT id FROM departments WHERE name IN ('Đóng hàng', 'Barber')")->fetchAll(PDO::FETCH_COLUMN);
+    foreach ($bo as $id) {
+      $id = (int)$id;
+      $pdo->exec("UPDATE attendance SET department_id = $gym WHERE department_id = $id");
+      $pdo->exec("UPDATE payroll_items SET department_id = $gym WHERE department_id = $id");
+      $pdo->exec("UPDATE OR IGNORE assignments SET department_id = $gym WHERE department_id = $id");
+      $pdo->exec("DELETE FROM assignments WHERE department_id = $id");
+      $pdo->exec("UPDATE OR IGNORE availability SET department_id = $gym WHERE department_id = $id");
+      $pdo->exec("DELETE FROM availability WHERE department_id = $id");
+      $pdo->exec("INSERT OR IGNORE INTO employee_departments (employee_id, department_id)
+                  SELECT employee_id, $gym FROM employee_departments WHERE department_id = $id");
+      $pdo->exec("DELETE FROM departments WHERE id = $id");
+    }
+  }
+  $pdo->prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('seed_chi_gym', '1')")->execute();
+}
+
 function shSeedGym3(PDO $pdo): void {
   $st = $pdo->query("SELECT value FROM settings WHERE key = 'seed_gym3'");
   if ($st->fetchColumn()) return;

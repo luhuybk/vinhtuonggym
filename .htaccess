@@ -1,0 +1,15 @@
+# Web chạy thẳng từ gốc repo (Hostinger kéo từ GitHub vào public_html).
+
+Options -Indexes
+
+# Mấy thứ chỉ dùng trên máy làm việc, không cho tải qua trình duyệt.
+RedirectMatch 404 ^/(\.git|tools)(/|$)
+RedirectMatch 404 ^/(build\.js|dev\.php|\.gitignore|README.*)$
+
+# Giao diện: luôn hỏi lại máy chủ (ETag) — sửa xong đẩy lên là điện thoại
+# nhân viên thấy bản mới, khỏi bảo ai bấm Ctrl+F5.
+<IfModule mod_headers.c>
+  <FilesMatch "\.(html|css|js|webmanifest|svg)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+</IfModule>
