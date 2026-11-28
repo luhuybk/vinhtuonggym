@@ -290,8 +290,10 @@ gymToday(g){
 },
 
 /* ---------------- hội viên: danh sách ---------------- */
-members(d, q, loc, luuY){
+/* kieu: '' = tất cả hội viên, 'luuy' = khách lưu ý, 'no' = khách đang nợ. */
+members(d, q, loc, kieu){
   const c = d.counts || {};
+  const luuY = kieu === 'luuy', no = kieu === 'no';
   const chip = (id, ten, n) => `<button class="chip${loc === id ? ' on' : ''}" data-act="memLoc" data-loc="${id}">
       ${ten}${n != null ? ` <i>${n}</i>` : ''}</button>`;
   return `<div class="wrap">
@@ -301,31 +303,37 @@ members(d, q, loc, luuY){
       <button class="btn pri nho" data-act="memNew">+ Thêm</button>
     </div>
     <div class="seg dau" style="margin-bottom:12px">
-      <button data-act="memMode" data-m="" class="${luuY ? '' : 'on'}">Tất cả hội viên</button>
+      <button data-act="memMode" data-m="" class="${kieu ? '' : 'on'}">Tất cả hội viên</button>
       <button data-act="memMode" data-m="luuy" class="${luuY ? 'on warn' : ''}">⚠ Khách lưu ý${c.luuy ? ` <i>${c.luuy}</i>` : ''}</button>
+      <button data-act="memMode" data-m="no" class="${no ? 'on bad' : ''}">💸 Đang nợ${c.no ? ` <i>${c.no}</i>` : ''}</button>
     </div>
     ${luuY ? `<p class="dim" style="margin:-2px 0 10px">Khách khó tính hoặc không quét được vân tay — ra cửa là tra tên ở đây,
       khỏi phải dò cả danh sách. Đánh dấu trong hồ sơ từng người.</p>` : ''}
+    ${no ? `<div class="card notong"><span class="grow"><b>${c.no || 0}</b> khách đang nợ</span>
+        <b class="am">${dong(c.no_sum || 0)}</b></div>
+      <p class="dim" style="margin:-4px 0 10px">Nợ nhiều nhất ở trên. Khách tới thì nhắc; trả nợ ở hồ sơ khách (mục Công nợ).</p>` : ''}
     <input id="memQ" class="timkiem" type="search" value="${esc(q)}" autocomplete="off"
            autocapitalize="off" autocorrect="off" spellcheck="false"
-           placeholder="${luuY ? 'Tìm trong khách lưu ý' : 'Tìm tên, số điện thoại hoặc mã vân tay'}">
-    ${luuY ? '' : `<div class="chips dem${q.trim() ? ' an' : ''}" id="memLoc">
+           placeholder="${luuY ? 'Tìm trong khách lưu ý' : no ? 'Tìm trong khách đang nợ' : 'Tìm tên, số điện thoại hoặc mã vân tay'}">
+    ${kieu ? '' : `<div class="chips dem${q.trim() ? ' an' : ''}" id="memLoc">
       ${chip('sap', 'Sắp hết hạn', c.sap)}${chip('con', 'Còn hạn', c.con)}
       ${chip('het', 'Hết hạn', c.het)}${chip('chua', 'Chưa có gói', c.chua)}${chip('all', 'Tất cả', c.tat_ca)}
     </div>`}
-    <div id="memList">${Views.memRows(d, q, luuY)}</div>
+    <div id="memList">${Views.memRows(d, q, kieu)}</div>
   </div>`;
 },
 
-memRows(d, q, luuY){
+memRows(d, q, kieu){
   const rows = d.rows || [];
+  const luuY = kieu === 'luuy', no = kieu === 'no';
   if (!rows.length){
     const t = (q || '').trim();
     return `<div class="card trong">
       <p class="muted" style="margin:0 0 12px">${t ? `Không thấy ai khớp “${esc(t)}”.`
         : luuY ? 'Chưa đánh dấu khách nào. Mở hồ sơ, bấm “⚠ Khó” hoặc “Không quét được vân tay”.'
+        : no ? 'Không có khách nào đang nợ. 👍'
         : 'Chưa có ai trong mục này.'}</p>
-      ${t && !luuY ? `<button class="btn pri" data-act="memNew">+ Thêm “${esc(t)}” làm hội viên mới</button>` : ''}
+      ${t && !kieu ? `<button class="btn pri" data-act="memNew">+ Thêm “${esc(t)}” làm hội viên mới</button>` : ''}
     </div>`;
   }
   return `<div class="list">${rows.map(m => {
@@ -337,10 +345,11 @@ memRows(d, q, luuY){
                             .filter(Boolean).map(esc).join(' · ') || '&nbsp;'}</div>
         ${luuY && m.note ? `<div class="ghichukh">${esc(m.note)}</div>` : ''}
       </div>
-      <div class="hh ${h.cls}">${m.end_date && !m.hold_to ? `<b>${ngayNgan(congNgay(m.end_date, -1))}</b>` : ''}<i>${h.ngan}</i></div>
+      ${no ? `<div class="hh nocot"><b class="am">${dong(m.debt)}</b><i>${m.debt_limit ? 'hạn mức ' + tienK(m.debt_limit) : 'đang nợ'}</i></div>`
+      : `<div class="hh ${h.cls}">${m.end_date && !m.hold_to ? `<b>${ngayNgan(congNgay(m.end_date, -1))}</b>` : ''}<i>${h.ngan}</i></div>`}
     </button>`;
   }).join('')}</div>
-  ${rows.length >= 80 ? '<p class="dim" style="text-align:center">Hiện 80 người đầu — gõ thêm chữ để lọc.</p>' : ''}`;
+  ${rows.length >= 80 && !no ? '<p class="dim" style="text-align:center">Hiện 80 người đầu — gõ thêm chữ để lọc.</p>' : ''}`;
 },
 
 /* ---------------- hội viên: hồ sơ ---------------- */
@@ -1715,7 +1724,7 @@ depts(rows){
 Object.assign(App, {
   memQ: '',
   memLoc: 'sap',
-  memLuuY: false,
+  memLuuY: '',
   cart: {},
   posMethod: 'cash',
   _timLuot: 0,
@@ -1724,7 +1733,7 @@ Object.assign(App, {
     switch (this.tab){
       case 'members': {
         const d = this.data.memList = await API.call('member_search',
-          {q: this.memQ, filter: this.memLuuY ? 'luuy' : this.memLoc});
+          {q: this.memQ, filter: this.memLuuY || this.memLoc});
         view.innerHTML = Views.members(d, this.memQ, this.memLoc, this.memLuuY);
         this.wireMembers();
         break;
@@ -1915,7 +1924,7 @@ Object.assign(App, {
     this.memQ = q;
     const luot = ++this._timLuot;
     try{
-      const d = await API.call('member_search', {q, filter: this.memLuuY ? 'luuy' : this.memLoc});
+      const d = await API.call('member_search', {q, filter: this.memLuuY || this.memLoc});
       if (luot !== this._timLuot || this.tab !== 'members') return;
       this.data.memList = d;
       document.getElementById('memList').innerHTML = Views.memRows(d, q, this.memLuuY);
@@ -2517,9 +2526,10 @@ Object.assign(App, {
     const id = Number(el.dataset.id);
     const viec = {
       /* hội viên */
-      memMode: () => { this.memLuuY = el.dataset.m === 'luuy'; this.memQ = ''; this.render(); },
+      /* memLuuY giữ chế độ đang xem: '' | 'luuy' | 'no' (tên cũ, giờ không chỉ là lưu ý). */
+      memMode: () => { this.memLuuY = ['luuy', 'no'].includes(el.dataset.m) ? el.dataset.m : ''; this.memQ = ''; this.render(); },
       memLoc:  () => { this.memLoc = el.dataset.loc; this.render(); },
-      memSap:  () => { this.memQ = ''; this.memLuuY = false; this.memLoc = 'sap'; this.go('members'); },
+      memSap:  () => { this.memQ = ''; this.memLuuY = ''; this.memLoc = 'sap'; this.go('members'); },
       memOpen: () => { this.memId = id; this.msSua = 0; this.memDup = null; this.go('member'); },
       memBack: () => this.go('member'),
       memNew:  () => {
@@ -2808,14 +2818,6 @@ Object.assign(App, {
         document.querySelectorAll('[data-act="gcCa"]').forEach(b => b.classList.toggle('on', Number(b.dataset.id) === id));
       },
       gcStep: () => this.sangBuoc(Number(el.dataset.s)),
-      logoutQuay: () => {
-        if (!this.hoiLai(el, 'Đăng xuất rồi phải nhờ chủ đăng nhập lại — bấm lần nữa', 'Đăng xuất máy quầy')) return;
-        API.call('logout').catch(() => {});
-        API.clear();
-        this.donTrangThai();
-        this.tab = 'home';
-        this.render();
-      },
       gcNguoi: () => {
         this.gc.nguoi = id;
         document.querySelectorAll('[data-act="gcNguoi"]').forEach(b => b.classList.toggle('on', Number(b.dataset.id) === id));

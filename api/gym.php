@@ -719,8 +719,12 @@ case 'member_search': {
     }
   }
 
+  /* Còn nợ = bán ghi nợ − đã trả (như gNo), tính ngay trong câu hỏi. */
+  $noSql = "(COALESCE((SELECT SUM(s.total) FROM sales s WHERE s.member_id = members.id AND s.method = 'debt'), 0)
+           - COALESCE((SELECT SUM(p.amount) FROM debt_payments p WHERE p.member_id = members.id), 0))";
   $locSql = [
     'luuy' => ["(kind = 'kho' OR no_fp = 1)", []],
+    'no'   => ["$noSql > 0", []],
     'sap'  => ["end_date > ? AND end_date <= ?", [$nay, $sapHet]],
     'con'  => ["end_date > ?", [$nay]],
     'het'  => ["end_date <> '' AND end_date <= ?", [$nay]],
@@ -729,11 +733,11 @@ case 'member_search': {
   /* Đang tìm theo tên thì bỏ bộ lọc: khách đứng trước quầy, cần ra NGƯỜI
      đó, chứ không phải "người đó nếu họ còn hạn". */
   /* Riêng tab "Khách lưu ý" thì vẫn giữ: tìm trong đúng nhóm đó. */
-  if (($q === '' || $loc === 'luuy') && isset($locSql[$loc])) { $dk[] = $locSql[$loc][0]; $ts = array_merge($ts, $locSql[$loc][1]); }
+  if (($q === '' || $loc === 'luuy' || $loc === 'no') && isset($locSql[$loc])) { $dk[] = $locSql[$loc][0]; $ts = array_merge($ts, $locSql[$loc][1]); }
 
-  $thuTu = ['sap' => 'end_date ASC', 'het' => 'end_date DESC'];
+  $thuTu = ['sap' => 'end_date ASC', 'het' => 'end_date DESC', 'no' => "$noSql DESC"];
   $sql = 'SELECT * FROM members' . ($dk ? ' WHERE ' . implode(' AND ', $dk) : '')
-       . ' ORDER BY ' . ($q === '' && isset($thuTu[$loc]) ? $thuTu[$loc] . ', ' : '') . 'name_kd LIMIT 80';
+       . ' ORDER BY ' . (($q === '' || $loc === 'no') && isset($thuTu[$loc]) ? $thuTu[$loc] . ', ' : '') . 'name_kd LIMIT ' . ($loc === 'no' ? 500 : 80);
   $st = db()->prepare($sql);
   $st->execute($ts);
   $rows = array_map('gMemberRow', $st->fetchAll());
@@ -747,6 +751,10 @@ case 'member_search': {
           FROM members");
   $st->execute([$nay, $sapHet, $nay, $nay]);
   $dem = array_map('intval', $st->fetch());
+  /* Khách đang nợ: bao nhiêu người, tổng bao nhiêu tiền. */
+  $no = db()->query("SELECT COUNT(*), COALESCE(SUM(n), 0) FROM (SELECT $noSql n FROM members) WHERE n > 0")->fetch(PDO::FETCH_NUM);
+  $dem['no'] = (int)$no[0];
+  $dem['no_sum'] = (int)$no[1];
 
   out(['ok' => true, 'rows' => $rows, 'counts' => $dem, 'today' => $nay]);
 }

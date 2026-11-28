@@ -75,7 +75,7 @@ const App = {
     this.data = {};
     this.emp = null; this.payBp = undefined; this.boPhan = null; this.availBp = undefined;
     this.week = null; this.day = null;
-    this.cart = {}; this.gc = null; this.gcRes = null; this.memQ = ''; this.memLuuY = false;
+    this.cart = {}; this.gc = null; this.gcRes = null; this.memQ = ''; this.memLuuY = '';
   },
 
   /* ---------------- vẽ ---------------- */
@@ -436,7 +436,10 @@ const App = {
       el.hidden = true;
       return this.doPunchGps();
     }
+    if (act === 'quayMa') return this.taoMaQuay(el);
     if (act === 'logout'){
+      /* Máy quầy không đăng xuất kiểu này — phải qua form có mật khẩu quản lý. */
+      if (API.user && API.user.role === 'counter') return toast('Đăng xuất máy quầy cần chủ / quản lý (Thêm → Đăng xuất máy quầy)', 'warn');
       API.call('logout').catch(()=>{});
       API.clear();
       this.donTrangThai();
@@ -454,6 +457,14 @@ const App = {
     if (e.target.getAttribute('id') === 'pwForm'){
       e.preventDefault();
       return this.doiMatKhau(e.target);
+    }
+    if (e.target.getAttribute('id') === 'quayMaForm'){
+      e.preventDefault();
+      return this.vaoBangMa(e.target);
+    }
+    if (e.target.getAttribute('id') === 'quayOutForm'){
+      e.preventDefault();
+      return this.dangXuatQuay(e.target);
     }
     if (e.target.getAttribute('id') !== 'loginForm') return;
     e.preventDefault();
@@ -811,6 +822,48 @@ const App = {
     const con = document.querySelector('[name="active"]');
     if (con) con.addEventListener('change', () =>
       con.closest('.pick').classList.toggle('on', con.checked));
+  },
+
+  /* Máy quầy vào lại bằng mã 6 số chủ / quản lý tạo trên điện thoại. */
+  async vaoBangMa(form){
+    if (this.busy) return;
+    const btn = form.querySelector('button');
+    this.busy = true; btn.disabled = true;
+    try{
+      const r = await API.call('counter_code_login', {code: String(new FormData(form).get('code')).replace(/\D/g, '')});
+      API.save(r.token, r.user);
+      this.donTrangThai();
+      this.tab = this.tabDau();
+      toast('Máy quầy đã vào lại', 'ok');
+      await this.render();
+    }catch(err){ toast(err.message, 'bad'); btn.disabled = false; }
+    finally{ this.busy = false; }
+  },
+
+  /* Đăng xuất máy quầy: máy chủ kiểm số + mật khẩu chủ / quản lý. */
+  async dangXuatQuay(form){
+    const f = new FormData(form);
+    const btn = form.querySelector('button');
+    btn.disabled = true;
+    try{
+      await API.call('logout', {mgr_phone: String(f.get('phone')).replace(/\D/g, ''), mgr_password: String(f.get('password')).trim()});
+      API.clear();
+      this.donTrangThai();
+      this.tab = 'home';
+      this.render();
+    }catch(err){ toast(err.message, 'bad'); btn.disabled = false; }
+  },
+
+  async taoMaQuay(el){
+    el.disabled = true;
+    try{
+      const r = await API.call('counter_code', {id: Number(el.dataset.id)});
+      const het = new Date(r.expires_at * 1000).toLocaleTimeString('vi-VN', {hour: '2-digit', minute: '2-digit'});
+      document.getElementById('quayMaBox').innerHTML = `<b>Mã đăng nhập ${esc(r.name)}</b>
+        <div class="quaymaso">${r.code.slice(0, 3)} ${r.code.slice(3)}</div>
+        <p class="dim" style="margin:0 0 10px">Gõ vào màn đăng nhập ở quầy → “Vào lại bằng mã”. Dùng một lần, hết hạn lúc ${het}.</p>
+        <button class="btn ghost nho" data-act="quayMa" data-id="${el.dataset.id}">Tạo mã khác</button>`;
+    }catch(err){ el.disabled = false; toast(err.message, 'bad'); }
   },
 
   /* Xoá nhân viên — bấm hai lần. Người đã có lịch sử thì máy chủ chỉ ẩn đi. */

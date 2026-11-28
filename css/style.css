@@ -932,3 +932,18 @@ details.hd>p,details.hd>div{color:var(--tx3);font-size:13px;margin:6px 0 0;line-
 #gcPgLech{font-size:14px;line-height:1.45;margin-top:8px}
 #gcPgLech .am{color:var(--warn);font-weight:700}
 #gcPgLech .khop{color:var(--ok);font-weight:700}
+
+/* Hội viên · khách đang nợ */
+.seg.dau button.on.bad{border-color:var(--bad);color:var(--bad);background:rgba(255,107,107,.1)}
+.card.notong{display:flex;align-items:center;gap:10px;padding:12px 14px;margin-bottom:10px}
+.card.notong .am,.hh.nocot .am{color:var(--bad)}
+.hh.nocot b{font-size:15px}
+
+/* Máy quầy: vào lại bằng mã / đăng xuất cần quản lý */
+details.quayma{margin-top:18px;padding:12px 14px}
+details.quayma summary,details.quayout summary{cursor:pointer;font-weight:600}
+details.quayma input{font-size:22px;letter-spacing:6px;text-align:center;min-width:0;padding:10px;border-radius:10px;
+  background:var(--bg3);border:1px solid var(--line);color:var(--tx)}
+details.quayout{margin-top:6px;padding:12px 14px}
+.quaymabox{margin-top:14px}
+.quaymaso{font-size:40px;font-weight:800;letter-spacing:8px;color:var(--acc);margin:6px 0;font-variant-numeric:tabular-nums}

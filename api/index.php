@@ -92,8 +92,71 @@ case 'login': {
 
 case 'logout': {
   $u = shRequireUser();
+  /* Máy quầy: nhân viên không có mật khẩu của tài khoản này, lỡ tay đăng
+     xuất là cả quầy đứng chờ chủ tới. Nên muốn đăng xuất phải có số + mật
+     khẩu của chủ / quản lý ngay tại máy. */
+  if ($u['role'] === 'counter') {
+    $so = shPhone((string)inp('mgr_phone', ''));
+    $mk = shPass((string)inp('mgr_password', ''));
+    if ($so === '' || $mk === '')
+      out(['ok' => false, 'code' => 'need_manager', 'error' => 'Đăng xuất máy quầy cần số điện thoại + mật khẩu của chủ / quản lý.'], 403);
+    $left = shLockLeft($so);
+    if ($left > 0) out(['ok' => false, 'error' => 'Sai nhiều lần quá. Thử lại sau ' . ceil($left / 60) . ' phút.'], 429);
+    $st = db()->prepare("SELECT * FROM employees WHERE phone = ? AND active = 1 AND deleted = 0 AND role IN ('owner', 'manager')");
+    $st->execute([$so]);
+    $ql = $st->fetch();
+    if (!$ql || !shVerifyPin($mk, $ql['pin_hash'])) {
+      shNoteLoginFail($so);
+      out(['ok' => false, 'error' => 'Sai số hoặc mật khẩu của chủ / quản lý.'], 403);
+    }
+    shClearLoginFails($so);
+    shAudit((int)$ql['id'], 'counter_logout', 'đăng xuất máy quầy ' . $u['name']);
+  }
   db()->prepare('DELETE FROM sessions WHERE token_hash = ?')->execute([$u['token_hash']]);
   out(['ok' => true]);
+}
+
+/* Máy quầy lỡ bị đăng xuất: chủ / quản lý tạo mã 6 số trên điện thoại (màn
+   Nhân viên → tài khoản máy quầy), người ở quầy gõ mã vào màn đăng nhập là
+   vào lại — không cần chủ có mặt, nhân viên vẫn không biết mật khẩu.
+   Mã dùng một lần, sống 10 phút, sai 5 lần là huỷ. */
+case 'counter_code': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare("SELECT id, name FROM employees WHERE id = ? AND role = 'counter' AND active = 1 AND deleted = 0");
+  $st->execute([$id]);
+  $q = $st->fetch();
+  if (!$q) out(['ok' => false, 'error' => 'Không có tài khoản máy quầy này (hoặc đang tắt).'], 404);
+  $ma  = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+  $het = time() + 600;
+  shSetSetting('counter_login', json_encode(['h' => hash('sha256', $ma), 'eid' => (int)$q['id'], 'exp' => $het, 'sai' => 0]));
+  shAudit((int)$u['id'], 'counter_code', 'tạo mã đăng nhập cho ' . $q['name']);
+  out(['ok' => true, 'code' => $ma, 'expires_at' => $het, 'name' => $q['name']]);
+}
+
+case 'counter_code_login': {
+  $ma = preg_replace('/\D/', '', (string)inp('code', ''));
+  if (strlen($ma) !== 6) out(['ok' => false, 'error' => 'Mã gồm 6 chữ số.'], 400);
+  $left = shLockLeft('ma-may-quay');
+  if ($left > 0) out(['ok' => false, 'error' => 'Sai nhiều lần quá. Thử lại sau ' . ceil($left / 60) . ' phút.'], 429);
+  $c = json_decode((string)shSetting('counter_login', ''), true);
+  if (!is_array($c) || (int)$c['exp'] < time())
+    out(['ok' => false, 'error' => 'Mã đã hết hạn hoặc chưa có — nhờ chủ / quản lý tạo mã mới.'], 401);
+  if (!hash_equals((string)$c['h'], hash('sha256', $ma))) {
+    shNoteLoginFail('ma-may-quay');
+    $c['sai'] = (int)$c['sai'] + 1;
+    shSetSetting('counter_login', $c['sai'] >= 5 ? '' : json_encode($c));
+    out(['ok' => false, 'error' => $c['sai'] >= 5 ? 'Sai 5 lần — mã đã bị huỷ, nhờ chủ tạo mã mới.' : 'Sai mã.'], 401);
+  }
+  shSetSetting('counter_login', '');
+  $st = db()->prepare("SELECT * FROM employees WHERE id = ? AND role = 'counter' AND active = 1 AND deleted = 0");
+  $st->execute([(int)$c['eid']]);
+  $emp = $st->fetch();
+  if (!$emp) out(['ok' => false, 'error' => 'Tài khoản máy quầy không còn dùng được.'], 401);
+  shClearLoginFails('ma-may-quay');
+  $token = shNewSession((int)$emp['id']);
+  shAudit((int)$emp['id'], 'login', 'bằng mã máy quầy');
+  out(['ok' => true, 'token' => $token, 'user' => ['id' => (int)$emp['id'], 'name' => $emp['name'], 'role' => $emp['role']]]);
 }
 
 /* Ai cũng tự đổi được mật khẩu của mình, nhưng phải nhập mật khẩu cũ —

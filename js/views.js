@@ -93,6 +93,15 @@ login(){
     </form>
     <p class="dim" style="text-align:center;margin-top:18px">
       Quên mật khẩu thì nhắn quản lý đặt lại giúp.</p>
+    <details class="card quayma">
+      <summary>🖥 Máy quầy bị đăng xuất? Vào lại bằng mã</summary>
+      <p class="dim" style="margin:8px 0 10px">Nhắn chủ / quản lý: trên điện thoại mở <b>Thêm → Nhân viên → Máy quầy</b>,
+        bấm <b>Tạo mã đăng nhập</b>, rồi gõ 6 số đó vào đây.</p>
+      <form id="quayMaForm" class="row" style="gap:8px">
+        <input name="code" class="grow" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 số" required>
+        <button class="btn pri" type="submit" style="width:auto">Vào</button>
+      </form>
+    </details>
   </div>`;
 },
 
@@ -642,6 +651,12 @@ staffEdit(e, depts){
 
       <button class="btn pri" type="submit">${moi ? 'Thêm' : 'Lưu'}</button>
     </form>
+    ${!moi && e.role === 'counter' && e.active ? `<div class="card quaymabox" id="quayMaBox">
+        <b>🖥 Máy quầy bị đăng xuất?</b>
+        <p class="dim" style="margin:4px 0 10px">Tạo mã 6 số, đọc cho người ở quầy gõ vào màn đăng nhập (mục “Vào lại bằng mã”).
+          Mã dùng một lần, hết hạn sau 10 phút — không cần đưa mật khẩu.</p>
+        <button class="btn pri" data-act="quayMa" data-id="${e.id}">Tạo mã đăng nhập</button>
+      </div>` : ''}
     ${moi || (API.user && e.id === API.user.id) ? '' : `
       <button class="btn ghost" data-act="delEmp" data-id="${e.id}" style="margin-top:18px;color:var(--bad)">Xoá nhân viên</button>
       <p class="dim" style="margin:6px 0 0">Người đã chấm công / bán hàng thì lịch sử (bảng công, biên bản chốt ca, bảng lương cũ)
@@ -1119,8 +1134,17 @@ more(){
         </button>`).join('')}
     </div>
     ${quay ? `<p class="dim" style="margin:14px 0 8px">Máy tính ở quầy giữ đăng nhập mãi, không cần đăng nhập lại mỗi ngày.
-        Nhân viên không có mật khẩu của tài khoản này — đăng xuất rồi thì phải nhờ chủ đăng nhập lại.</p>
-      <button class="btn ghost" data-act="logoutQuay">Đăng xuất máy quầy</button>`
+        Muốn đăng xuất phải có số + mật khẩu của chủ / quản lý — nhân viên bấm nhầm không sao.</p>
+      <details class="card quayout">
+        <summary>Đăng xuất máy quầy <span class="dim">(cần chủ / quản lý)</span></summary>
+        <form id="quayOutForm" style="margin-top:10px">
+          <div class="field"><label>Số điện thoại chủ / quản lý</label>
+            <input name="phone" type="tel" inputmode="numeric" autocomplete="off" required></div>
+          <div class="field"><label>Mật khẩu</label>
+            <input name="password" type="password" autocomplete="off" required></div>
+          <button class="btn ghost" type="submit" style="color:var(--bad)">Đăng xuất máy quầy</button>
+        </form>
+      </details>`
     : `<button class="btn ghost" data-act="logout" style="margin-top:14px">Đăng xuất</button>`}
   </div>`;
 },
