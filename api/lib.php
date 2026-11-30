@@ -181,6 +181,7 @@ function shMigrate(PDO $pdo): void {
   shAddColumn($pdo, 'sales',        'member_id',     'INTEGER');
   shAddColumn($pdo, 'members',      'pg_id',         'INTEGER NOT NULL DEFAULT 0');   // mã khách bên piGym, nếu nhập từ đó
   shAddColumn($pdo, 'packages',     'new_only',      'INTEGER NOT NULL DEFAULT 0');   // giá khuyến mãi chỉ cho khách đăng ký lần đầu
+  shAddColumn($pdo, 'packages',     'trial',         'INTEGER NOT NULL DEFAULT 0');   // gói tập thử: không tính là "đã đăng ký" khi xét giá khách mới
   /* Chốt ca đối chiếu với piGym (máy vân tay cũ vẫn chạy song song): số lượt
      đăng ký piGym ghi trong ca, số app ghi, và từng gói đã thấy bên piGym chưa.
      -1 = lần chốt trước khi có bước này. */

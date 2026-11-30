@@ -185,6 +185,29 @@ function gDanhDauKhachMoi(): void {
   $pdo->exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('seed_new_only', '1')");
 }
 
+/* Gói "tập thử" (vé 1 buổi…): khách mua rồi vẫn tính là khách mới, được
+   mua gói khuyến mãi khách mới. Lần đầu tự đánh dấu gói 1 ngày có giá và gói
+   có chữ "tập thử / dùng thử"; sau đó chủ bật / tắt bằng ô "tập thử". */
+function gDanhDauTapThu(): void {
+  $pdo = db();
+  if ($pdo->query("SELECT value FROM settings WHERE key = 'seed_trial'")->fetchColumn()) return;
+  $sua = $pdo->prepare('UPDATE packages SET trial = 1 WHERE id = ?');
+  foreach ($pdo->query("SELECT id, name, days, price FROM packages WHERE kind = 'goi' AND new_only = 0")->fetchAll() as $g)
+    if (((int)$g['days'] === 1 && (int)$g['price'] > 0) || preg_match('/(tap|dung) thu/', gKhongDau($g['name'])))
+      $sua->execute([(int)$g['id']]);
+  $pdo->exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('seed_trial', '1')");
+}
+
+/* Số lượt đăng ký THẬT của hội viên — bỏ các lượt gói tập thử. Dòng nhập từ
+   piGym không có package_id nên khớp thêm theo tên gói. */
+function gSoLuotThat(int $mid): int {
+  $st = db()->prepare('SELECT COUNT(*) FROM memberships ms WHERE ms.member_id = ?
+                         AND NOT EXISTS (SELECT 1 FROM packages p WHERE p.trial = 1 AND p.kind = \'goi\'
+                                           AND (p.id = ms.package_id OR p.name = ms.package_name))');
+  $st->execute([$mid]);
+  return (int)$st->fetchColumn();
+}
+
 /* Vì sao hội viên này KHÔNG được mua giá khách mới ('' = được). Lễ tân bán
    giá khuyến mãi cho khách cũ rồi thu đủ giá thường là ăn chênh lệch — nên
    chặn ở máy chủ:
@@ -195,16 +218,16 @@ function gDanhDauKhachMoi(): void {
      tên thì quản lý bán (quản lý tự đặt giá được). */
 function gKhongPhaiKhachMoi(array $m): string {
   $pdo = db();
-  $st = $pdo->prepare('SELECT COUNT(*) FROM memberships WHERE member_id = ?');
-  $st->execute([(int)$m['id']]);
-  if ((int)$st->fetchColumn() > 0) return 'Khách này đã từng đăng ký gói ở quán — giá khách mới chỉ áp dụng lần đầu.';
+  if (gSoLuotThat((int)$m['id']) > 0) return 'Khách này đã từng đăng ký gói ở quán (ngoài gói tập thử) — giá khách mới chỉ áp dụng lần đầu.';
   $so = (string)$m['phone'];
   if (!preg_match('/^0\d{9}$/', $so)) return 'Gói khách mới cần số điện thoại thật của khách (10 số) — thêm số vào hồ sơ trước.';
   $st = $pdo->prepare('SELECT name FROM members WHERE phone = ? AND id <> ? LIMIT 1');
   $st->execute([$so, (int)$m['id']]);
   if (($ten = $st->fetchColumn()) !== false) return "Số điện thoại này đã có ở hồ sơ khác ($ten) — không phải khách mới.";
   $st = $pdo->prepare('SELECT mb.name, mb.phone FROM members mb
-                        WHERE mb.name_kd = ? AND mb.id <> ? AND EXISTS (SELECT 1 FROM memberships x WHERE x.member_id = mb.id) LIMIT 1');
+                        WHERE mb.name_kd = ? AND mb.id <> ? AND EXISTS (SELECT 1 FROM memberships x WHERE x.member_id = mb.id
+                          AND NOT EXISTS (SELECT 1 FROM packages p WHERE p.trial = 1 AND p.kind = \'goi\'
+                                            AND (p.id = x.package_id OR p.name = x.package_name))) LIMIT 1');
   $st->execute([(string)$m['name_kd'], (int)$m['id']]);
   if ($cu = $st->fetch())
     return 'Trùng tên với hội viên cũ ' . $cu['name'] . ($cu['phone'] !== '' ? ' (số đuôi ' . substr($cu['phone'], -4) . ')' : '')
@@ -703,11 +726,12 @@ case 'packages': {
   $u = shRequireUser();
   $tatCa = gLaQuanLy($u) && inp('all');
   gDanhDauKhachMoi();
+  gDanhDauTapThu();
   $nhom = gNhom('goi');
   $rows = db()->query('SELECT * FROM packages ' . ($tatCa ? '' : 'WHERE active = 1 ')
                      . 'ORDER BY sort, id')->fetchAll();
   foreach ($rows as &$r) {
-    foreach (['id', 'days', 'price', 'sort', 'active', 'new_only'] as $k) $r[$k] = (int)$r[$k];
+    foreach (['id', 'days', 'price', 'sort', 'active', 'new_only', 'trial'] as $k) $r[$k] = (int)$r[$k];
     if (!in_array($r['kind'], ['goi', 'baoluu', 'congngay'], true)) $r['kind'] = 'goi';
     $r['hssv'] = $r['kind'] === 'goi' && gLaGoiHssv($r);
   }
@@ -735,6 +759,8 @@ case 'package_save': {
         ->execute([$name, $days, $chu, $price, (int)(bool)inp('active', 1), $id]);
     if (inp('new_only') !== null)
       db()->prepare("UPDATE packages SET new_only = ? WHERE id = ? AND kind = 'goi'")->execute([inp('new_only') ? 1 : 0, $id]);
+    if (inp('trial') !== null)
+      db()->prepare("UPDATE packages SET trial = ? WHERE id = ? AND kind = 'goi'")->execute([inp('trial') ? 1 : 0, $id]);
   } else {
     /* Gói mới vào đúng mục vừa bấm "+", đứng cuối mục đó. */
     $grp  = $kind === 'goi' ? trim((string)inp('grp', '')) : '';
@@ -879,7 +905,7 @@ case 'member_get': {
   $st->execute([time() - 30 * 86400, $id]);
   [$cuoi, $n30] = $st->fetch(PDO::FETCH_NUM);
   $luot = ['last' => (int)$cuoi, 'n30' => (int)$n30];
-  out(['ok' => true, 'member' => gMemberRow($m), 'history' => $ds, 'debt_rows' => $no, 'cards' => $the,
+  out(['ok' => true, 'member' => gMemberRow($m), 'history' => $ds, 'luot_that' => gSoLuotThat($id), 'debt_rows' => $no, 'cards' => $the,
        'photo' => $anh ? $anh['photo'] : '', 'photo_src' => $anh ? $anh['source'] : '',
        'photo_at' => $anh ? (int)$anh['created_at'] : 0, 'fps' => gVanTay($id), 'visits' => $luot,
        'photo_old' => (function () use ($id) { $st = db()->prepare('SELECT COUNT(*) FROM member_photos_old WHERE member_id = ?');

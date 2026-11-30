@@ -711,8 +711,8 @@ renew(m, packs, rn, groups, daTap){
 
     ${g && g.new_only ? `<div class="card kmoicard">
         <b>🆕 Giá khách mới — mỗi người một lần</b>
-        <p class="dim">${ql ? 'Bạn là quản lý nên bán được cho mọi khách. Máy quầy chỉ bán được cho người chưa từng đăng ký, có số điện thoại thật chưa nằm ở hồ sơ nào khác, không trùng tên hội viên cũ.'
-          : 'Chỉ bán cho người đăng ký lần đầu, hồ sơ phải có số điện thoại thật của khách. Khách cũ, trùng số hay trùng tên hội viên cũ thì máy sẽ chặn — cần thì nhờ quản lý.'}</p>
+        <p class="dim">${ql ? 'Bạn là quản lý nên bán được cho mọi khách. Máy quầy chỉ bán được cho người chưa từng đăng ký (lượt gói tập thử không tính), có số điện thoại thật chưa nằm ở hồ sơ nào khác, không trùng tên hội viên cũ.'
+          : 'Chỉ bán cho người đăng ký lần đầu (khách mới tập thử 1 buổi vẫn được), hồ sơ phải có số điện thoại thật của khách. Khách cũ, trùng số hay trùng tên hội viên cũ thì máy sẽ chặn — cần thì nhờ quản lý.'}</p>
       </div>` : ''}
 
     ${g && g.hssv ? `<div class="card hssvchup">
@@ -1878,7 +1878,8 @@ packs(rows, groups){
       <label class="nho2 gialb"><input class="o num pk${g.price || g.kind !== 'goi' ? '' : ' thieu'}" data-k="price" inputmode="numeric"
              value="${oTien(g.price)}" placeholder="${g.kind === 'goi' ? 'giá' : 'miễn phí'}"> đ</label>
       <span class="nho2 dunglb"><label title="Đang dùng"><input type="checkbox" class="pk" data-k="active" ${g.active ? 'checked' : ''}> dùng</label>
-        ${g.kind === 'goi' ? `<label title="Giá khuyến mãi: chỉ bán cho khách đăng ký lần đầu, mỗi người một lần"><input type="checkbox" class="pk" data-k="new_only" ${g.new_only ? 'checked' : ''}> khách mới</label>` : ''}</span>
+        ${g.kind === 'goi' ? `<label title="Giá khuyến mãi: chỉ bán cho khách đăng ký lần đầu, mỗi người một lần"><input type="checkbox" class="pk" data-k="new_only" ${g.new_only ? 'checked' : ''}> khách mới</label>
+        <label title="Gói tập thử (vé 1 buổi…): khách mua gói này rồi vẫn được mua giá khách mới"><input type="checkbox" class="pk" data-k="trial" ${g.trial ? 'checked' : ''}> tập thử</label>` : ''}</span>
       <button class="xoa" data-act="packDel" data-id="${g.id}" title="Xoá gói">×</button>
     </div>`;
   const goi = rows.filter(g => g.kind === 'goi');
@@ -2190,7 +2191,7 @@ Object.assign(App, {
     this.tatCam();
     const view = document.getElementById('view');
     view.innerHTML = Views.renew(this.data.mem.member, this.data.packs, this.rn, this.data.packGroups,
-      (this.data.mem.history || []).length > 0);
+      this.data.mem.luot_that != null ? this.data.mem.luot_that > 0 : (this.data.mem.history || []).length > 0);
     const f = document.getElementById('camFile');
     if (f) f.addEventListener('change', () => {
       const file = f.files && f.files[0];
