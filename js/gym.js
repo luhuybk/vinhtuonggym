@@ -1323,11 +1323,14 @@ giaoCa(d, gc){
     const nhom = {};
     hang.forEach(p => { const n = p.sell ? p.category : 'Đồ dùng của quán'; (nhom[n] = nhom[n] || []).push(p); });
     const conLai = hang.filter(p => gc.hang[p.id] === undefined || gc.hang[p.id] === '').length;
+    /* Gọn một màn: máy tính chia 2–4 cột, mỗi mục một dải tên mảnh; nút
+       Tiếp dính đáy màn hình; gõ xong nhấn Enter (hoặc bấm =) là nhảy sang
+       món kế tiếp chưa đếm — khỏi cuộn lên cuộn xuống tìm ô. */
     than = `
-      <p class="dim" style="margin:0 0 10px">Đếm từng món trên kệ và trong tủ, gõ số thật. Khớp với số máy thì bấm <b>=</b>.</p>
-      ${Object.keys(nhom).map(n => `<div class="card grp" style="margin-bottom:12px">
-        <div class="row grphead"><b class="grow">${esc(n)}</b><span class="dim">máy · đếm</span></div>
-        <div class="list">${nhom[n].map(p => {
+      <p class="dim" style="margin:0 0 10px">Đếm từng món, gõ số thật rồi nhấn <b>Enter</b> sang món sau. Khớp với số máy thì bấm <b>=</b>.</p>
+      <div class="card demluoi">${Object.keys(nhom).map(n => `
+        <div class="demnhom"><b>${esc(n)}</b> <span class="dim">· ${nhom[n].length} món</span><span class="dim demcot">máy · đếm</span></div>
+        ${nhom[n].map(p => {
           const v = gc.hang[p.id];
           const co = v !== undefined && v !== '';
           const l = co ? Number(v) - p.stock : 0;
@@ -1338,9 +1341,9 @@ giaoCa(d, gc){
             <input class="o num demo" data-id="${p.id}" inputmode="numeric" value="${co ? esc(v) : ''}" placeholder="?">
             <span class="dl">${co ? (l ? (l > 0 ? '+' : '') + l : '✓') : ''}</span>
           </div>`;
-        }).join('')}</div>
-      </div>`).join('')}
-      <div class="row" style="flex-wrap:wrap">
+        }).join('')}`).join('')}
+      </div>
+      <div class="row demthanh">
         <button class="btn ghost nho" data-act="gcStep" data-s="1">‹ Lại</button>
         <button class="btn ghost nho" data-act="gcKhopHet">Còn lại đều khớp</button>
         <button class="btn pri grow" data-act="gcStep" data-s="${sau(2)}" id="gcTiep">Tiếp: ${tenBuoc(sau(2))} ›${conLai ? ` <i class="con">còn ${conLai}</i>` : ''}</button>
@@ -1416,7 +1419,7 @@ giaoCa(d, gc){
       </div>`;
   }
 
-  return `<div class="wrap">
+  return `<div class="wrap${s === 2 ? ' wide' : ''}">
     <button class="lui" data-act="tab" data-id="pos">‹ Quầy</button>
     <h2 style="margin-bottom:12px">${mo ? 'Nhận ca' : gc.mid ? 'Bàn giao giữa ca' : 'Chốt ca'}</h2>
     ${!mo && k.received ? `<div class="card catt ok" style="margin-bottom:12px"><span class="grow">Chốt ca <b>${esc(k.received.shift_name)}</b>
@@ -2476,11 +2479,15 @@ Object.assign(App, {
     this.noiDemTien(this.data.pos.drawer.expected_cash);
 
     /* Bước 2: đếm hàng. Gõ tới đâu tô màu dòng đó tới đó. */
-    document.querySelectorAll('.demo').forEach(i => i.addEventListener('input', () => {
-      i.value = i.value.replace(/\D/g, '');
-      gc.hang[i.dataset.id] = i.value;
-      this.toDongDem(i.closest('.demdong'));
-    }));
+    document.querySelectorAll('.demo').forEach(i => {
+      i.addEventListener('input', () => {
+        i.value = i.value.replace(/\D/g, '');
+        gc.hang[i.dataset.id] = i.value;
+        this.toDongDem(i.closest('.demdong'));
+      });
+      i.addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); this.demTiep(i); } });
+      i.addEventListener('focus', () => i.select());
+    });
 
     /* Bước 3: số lượt piGym — gõ tới đâu so với app tới đó. */
     const pg = document.getElementById('gcPgSo');
@@ -2613,6 +2620,15 @@ Object.assign(App, {
       toast(e.message, e.data && e.data.code === 'changed' ? 'warn' : 'bad');
       if (e.data && e.data.code === 'changed') this.render();
     }
+  },
+
+  /* Nhảy sang ô đếm kế tiếp còn trống (hết thì về ô trống đầu tiên). */
+  demTiep(tu){
+    const ds = [...document.querySelectorAll('.demo')];
+    const i = ds.indexOf(tu);
+    const sau = ds.slice(i + 1).concat(ds.slice(0, i)).find(x => x.value === '');
+    if (sau){ sau.focus(); sau.scrollIntoView({block: 'nearest'}); }
+    else { tu.blur(); const b = document.getElementById('gcTiep'); if (b) b.focus(); }
   },
 
   toDongDem(row){
@@ -3201,6 +3217,7 @@ Object.assign(App, {
         this.gc.hang[id] = String(p.stock);
         row.querySelector('.demo').value = p.stock;
         this.toDongDem(row);
+        this.demTiep(row.querySelector('.demo'));
       },
       gcKhopHet: () => {
         document.querySelectorAll('.demdong').forEach(row => {

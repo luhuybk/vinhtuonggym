@@ -364,7 +364,7 @@ const NgoaiTuyen = {
     if (this._dau) return this._dau;
     this._dau = (async () => {
       const ds = await this.lay('kv', 'ds');
-      if (ds){ this.capNhat = ds.at || 0; for (const r of ds.rows) this.kh.set(r[0], r); }
+      if (ds){ this.capNhat = Math.max(ds.at || 0, (await this.lay('kv', 'luc')) || 0); this.dau = ds.h || ''; for (const r of ds.rows) this.kh.set(r[0], r); }
       this.moc = (await this.lay('kv', 'moc')) || {};
       this.soHang = await this.lam('hang', 'readonly', s => s.count());
     })().catch(e => console.warn('mất mạng: mở kho', e));
@@ -377,11 +377,16 @@ const NgoaiTuyen = {
     if (this.dangTai || (!ep && Date.now() - this.luc < 10 * 60000)) return;
     this.dangTai = true;
     try{
-      const d = await voiHan(API.call('fp_offline'), 30000);
+      const d = await voiHan(API.call('fp_offline', {h: this.dau || ''}), 30000);
       this.luc = Date.now();
-      await this.dat('kv', 'ds', {rows: d.rows, at: d.at});
+      if (d.same){                 /* không có gì đổi — chỉ ghi nhận giờ kiểm */
+        this.capNhat = d.at;
+        await this.dat('kv', 'luc', d.at);
+        return;
+      }
+      await this.dat('kv', 'ds', {rows: d.rows, at: d.at, h: d.h});
       this.kh = new Map(d.rows.map(r => [r[0], r]));
-      this.capNhat = d.at;
+      this.capNhat = d.at; this.dau = d.h;
       /* Ảnh: chỉ xin cái chưa có / vừa đổi; khách đã xoá ảnh thì bỏ ảnh giữ trên máy. */
       const can = d.rows.filter(r => r[9] && this.moc[r[0]] !== r[9]).map(r => r[0]);
       for (const id of Object.keys(this.moc)){

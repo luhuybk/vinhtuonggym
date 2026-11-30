@@ -1460,7 +1460,11 @@ case 'fp_offline': {
                          WHERE m.id IN (SELECT member_id FROM member_fps)') as $r)
     $ds[] = [(int)$r['id'], $r['name'], $r['end_date'], $r['package_name'], $r['hold_from'], $r['hold_to'],
              $r['kind'], $r['note'], max(0, $no[(int)$r['id']] ?? 0), (int)$r['pa']];
-  out(['ok' => true, 'rows' => $ds, 'today' => shToday(), 'at' => time()]);
+  /* Máy quầy gửi kèm dấu của bản nó đang giữ: không có gì đổi thì chỉ trả
+     lại dấu (vài chục byte) thay vì ~400KB. */
+  $dau = substr(sha1(json_encode($ds)), 0, 16);
+  if ((string)inp('h', '') === $dau) out(['ok' => true, 'same' => true, 'h' => $dau, 'at' => time()]);
+  out(['ok' => true, 'rows' => $ds, 'h' => $dau, 'today' => shToday(), 'at' => time()]);
 }
 
 /* Bộ mẫu cho chương trình vân tay ở máy quầy. Xếp khách còn hạn lên đầu,
