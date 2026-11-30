@@ -201,6 +201,12 @@ function shMigrate(PDO $pdo): void {
   shAddColumn($pdo, 'shift_closes', 'debt_cash',     'INTEGER NOT NULL DEFAULT 0');
   shAddColumn($pdo, 'shift_closes', 'debt_transfer', 'INTEGER NOT NULL DEFAULT 0');
   shAddColumn($pdo, 'shift_closes', 'debt_sale',     'INTEGER NOT NULL DEFAULT 0');
+  /* Sổ thu / chi ngoài bán hàng (bảng expenses): chi = lấy tiền ra, thu =
+     tiền ngoài luồng bỏ thêm vào két, dc = chủ chỉnh lại tiền đầu ca (số có
+     dấu). Biên bản chốt chụp lại cả hai khoản mới. */
+  shAddColumn($pdo, 'expenses',     'kind',          "TEXT NOT NULL DEFAULT 'chi'");
+  shAddColumn($pdo, 'shift_closes', 'income_cash',   'INTEGER NOT NULL DEFAULT 0');
+  shAddColumn($pdo, 'shift_closes', 'adjust_cash',   'INTEGER NOT NULL DEFAULT 0');
 
   /* Số điện thoại lưu từ trước có thể còn ở dạng 84xxxxxxxxx. Từ nay chỗ
      đăng nhập đổi +84 về 0, nên số cũ phải đổi theo — không thì đúng người

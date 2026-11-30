@@ -250,7 +250,11 @@ function gDrawer(): array {
     'sales_transfer'  => $so("SELECT COALESCE(SUM(total),0) FROM sales WHERE close_id IS NULL AND method = 'transfer'"),
     'member_cash'     => $so("SELECT COALESCE(SUM(price),0) FROM memberships WHERE close_id IS NULL AND method = 'cash'"),
     'member_transfer' => $so("SELECT COALESCE(SUM(price),0) FROM memberships WHERE close_id IS NULL AND method = 'transfer'"),
-    'expense_cash'    => $so('SELECT COALESCE(SUM(amount),0) FROM expenses WHERE close_id IS NULL'),
+    'expense_cash'    => $so("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE close_id IS NULL AND kind = 'chi'"),
+    'income_cash'     => $so("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE close_id IS NULL AND kind = 'thu'"),
+    /* Chủ chỉnh tiền đầu ca từ xa: két lệch vài chục nghìn mà chủ đã xác
+       nhận là ổn thì sửa luôn số đầu ca, người sau đếm vào là khớp. */
+    'adjust_cash'     => $so("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE close_id IS NULL AND kind = 'dc'"),
     /* Khách trả nợ: tiền vào két như mọi khoản thu. Bán ghi nợ thì chưa có
        đồng nào vào két — chỉ hiện để biết. */
     'debt_cash'       => $so("SELECT COALESCE(SUM(amount),0) FROM debt_payments WHERE close_id IS NULL AND method = 'cash'"),
@@ -272,8 +276,8 @@ function gDrawer(): array {
      két gợi ý sẵn số này. */
   $d['float_cash'] = $so('SELECT COALESCE((SELECT handover_cash FROM shift_closes WHERE rut = 1
                                            ORDER BY closed_at DESC, id DESC LIMIT 1), 0)');
-  $d['expected_cash'] = $d['opening_cash'] + $d['open_adjust']
-                      + $d['sales_cash'] + $d['member_cash'] + $d['debt_cash'] - $d['expense_cash'];
+  $d['expected_cash'] = $d['opening_cash'] + $d['adjust_cash'] + $d['open_adjust']
+                      + $d['sales_cash'] + $d['member_cash'] + $d['debt_cash'] + $d['income_cash'] - $d['expense_cash'];
   $d['transfer']      = $d['sales_transfer'] + $d['member_transfer'] + $d['debt_transfer'];
 
   /* Ca này đã có người nhận chưa — quầy hiện nút "Nhận ca" khi chưa. */
@@ -399,13 +403,16 @@ function gDrawerItems(?int $closeId, array $u): array {
              'what' => $r['member'] . ' · ' . $r['package_name'], 'member_id' => (int)$r['member_id'],
              'pg_ok' => (int)$r['pg_ok'], 'can_del' => $ql];
 
-  $sql = "SELECT x.id, x.amount, x.reason, x.created_at, x.employee_id, x.close_id, e.name who
+  $sql = "SELECT x.id, x.amount, x.reason, x.kind, x.created_at, x.employee_id, x.close_id, e.name who
             FROM expenses x LEFT JOIN employees e ON e.id = x.employee_id WHERE x.$dk";
-  foreach (db()->query($sql)->fetchAll() as $r)
-    $ra[] = ['type' => 'expense', 'id' => (int)$r['id'], 'amount' => -(int)$r['amount'],
+  foreach (db()->query($sql)->fetchAll() as $r) {
+    $kieu = $r['kind'] === 'thu' ? 'income' : ($r['kind'] === 'dc' ? 'adjust' : 'expense');
+    $ra[] = ['type' => $kieu, 'id' => (int)$r['id'],
+             'amount' => $kieu === 'expense' ? -(int)$r['amount'] : (int)$r['amount'],
              'method' => 'cash', 'at' => (int)$r['created_at'], 'who' => $r['who'],
-             'what' => 'Chi: ' . $r['reason'],
-             'can_del' => $ql || ($r['close_id'] === null && (int)$r['employee_id'] === (int)$u['id'])];
+             'what' => ($kieu === 'income' ? 'Thu vào: ' : ($kieu === 'adjust' ? 'Chỉnh tiền đầu ca: ' : 'Chi: ')) . $r['reason'],
+             'can_del' => $ql || ($kieu !== 'adjust' && $r['close_id'] === null && (int)$r['employee_id'] === (int)$u['id'])];
+  }
 
   $sql = "SELECT p.id, p.amount, p.method, p.created_at, p.employee_id, p.close_id, p.member_id, mb.name member, e.name who
             FROM debt_payments p JOIN members mb ON mb.id = p.member_id
@@ -638,10 +645,14 @@ function gChiTiet(?int $closeId): array {
                          SUM(CASE WHEN s.method = 'debt' THEN i.qty * i.price ELSE 0 END) debt
                     FROM sale_items i JOIN sales s ON s.id = i.sale_id
                    WHERE s.$dk GROUP BY i.name ORDER BY total DESC, i.name")->fetchAll());
-  $chi = array_map(function ($r) {
-    return ['amount' => (int)$r['amount'], 'reason' => $r['reason'], 'at' => (int)$r['created_at'], 'who' => $r['who']];
-  }, $pdo->query("SELECT x.amount, x.reason, x.created_at, e.name who FROM expenses x
-                   LEFT JOIN employees e ON e.id = x.employee_id WHERE x.$dk ORDER BY x.created_at")->fetchAll());
+  $soThuChi = $pdo->query("SELECT x.amount, x.reason, x.kind, x.created_at, e.name who FROM expenses x
+                   LEFT JOIN employees e ON e.id = x.employee_id WHERE x.$dk ORDER BY x.created_at")->fetchAll();
+  $theoLoai = function (string $loai) use ($soThuChi) {
+    return array_values(array_map(function ($r) {
+      return ['amount' => (int)$r['amount'], 'reason' => $r['reason'], 'at' => (int)$r['created_at'], 'who' => $r['who']];
+    }, array_filter($soThuChi, function ($r) use ($loai) { return $r['kind'] === $loai; })));
+  };
+  $chi = $theoLoai('chi');
   $no = array_map(function ($r) {
     return ['member_id' => (int)$r['member_id'], 'member' => $r['member'], 'amount' => (int)$r['amount'],
             'method' => $r['method'], 'at' => (int)$r['created_at'], 'who' => $r['who']];
@@ -656,7 +667,8 @@ function gChiTiet(?int $closeId): array {
                     FROM sales s JOIN members mb ON mb.id = s.member_id
                     LEFT JOIN employees e ON e.id = s.employee_id
                    WHERE s.method = 'debt' AND s.$dk ORDER BY s.created_at")->fetchAll());
-  return ['memberships' => $goi, 'products' => $hang, 'expenses' => $chi, 'debt_pays' => $no, 'debt_sales' => $ghiNo,
+  return ['memberships' => $goi, 'products' => $hang, 'expenses' => $chi, 'incomes' => $theoLoai('thu'),
+          'adjusts' => $theoLoai('dc'), 'debt_pays' => $no, 'debt_sales' => $ghiNo,
           'sales_n' => (int)$pdo->query("SELECT COUNT(*) FROM sales WHERE $dk")->fetchColumn()];
 }
 
@@ -1864,14 +1876,49 @@ case 'sale_del': {
 case 'expense_add': {
   $u      = shRequireUser();
   gPhaiNhanCa($u);
+  $thu    = inp('kind') === 'thu';
   $amount = (int)inp('amount', 0);
   $reason = trim((string)inp('reason', ''));
-  if ($amount <= 0) out(['ok' => false, 'error' => 'Chưa nhập số tiền chi.'], 400);
-  if ($reason === '') out(['ok' => false, 'error' => 'Ghi lý do chi — mua gì, cho ai.'], 400);
-  db()->prepare('INSERT INTO expenses (employee_id, amount, reason, created_at) VALUES (?,?,?,?)')
-      ->execute([(int)$u['id'], $amount, $reason, time()]);
-  shAudit((int)$u['id'], 'expense_add', "$amount $reason");
+  if ($amount <= 0) out(['ok' => false, 'error' => $thu ? 'Chưa nhập số tiền thu vào.' : 'Chưa nhập số tiền chi.'], 400);
+  if ($amount > 100000000) out(['ok' => false, 'error' => 'Số tiền lớn quá — kiểm lại.'], 400);
+  if ($reason === '') out(['ok' => false, 'error' => $thu ? 'Ghi tiền này ở đâu ra — ai đưa, vì sao.' : 'Ghi lý do chi — mua gì, cho ai.'], 400);
+  db()->prepare('INSERT INTO expenses (employee_id, amount, reason, kind, created_at) VALUES (?,?,?,?,?)')
+      ->execute([(int)$u['id'], $amount, mb_substr($reason, 0, 200), $thu ? 'thu' : 'chi', time()]);
+  shAudit((int)$u['id'], $thu ? 'income_add' : 'expense_add', "$amount $reason");
   out(['ok' => true]);
+}
+
+/* Chủ / quản lý chỉnh tiền đầu ca từ xa. Gõ số tiền đầu ca ĐÚNG (số thật
+   đang nằm trong két lúc đầu ca), máy ghi khoản chênh thành một dòng "chỉnh
+   tiền đầu ca" trong két — không sửa biên bản chốt cũ, vì biên bản phải giữ
+   đúng thứ người đếm hôm đó đã thấy. Người nhận ca sau đếm vào là khớp. */
+case 'cash_adjust': {
+  $u    = shRequireManager();
+  $moi  = (int)inp('amount', -1);
+  $note = trim((string)inp('reason', ''));
+  if ($moi < 0 || $moi > 100000000) out(['ok' => false, 'error' => 'Số tiền đầu ca không hợp lệ.'], 400);
+  $pdo = db();
+  $pdo->exec('BEGIN IMMEDIATE');
+  try {
+    $d  = gDrawer();
+    $cu = $d['opening_cash'] + $d['adjust_cash'];
+    if (inp('from') !== null && (int)inp('from') !== $cu) {
+      $pdo->exec('ROLLBACK');
+      out(['ok' => false, 'code' => 'changed', 'error' => 'Tiền đầu ca vừa đổi thành '
+           . number_format($cu, 0, ',', '.') . 'đ — xem lại rồi chỉnh.'], 409);
+    }
+    $lech = $moi - $cu;
+    if ($lech === 0) { $pdo->exec('ROLLBACK'); out(['ok' => false, 'error' => 'Số này đúng bằng tiền đầu ca hiện tại rồi.'], 400); }
+    $ly = number_format($cu, 0, ',', '.') . 'đ → ' . number_format($moi, 0, ',', '.') . 'đ' . ($note !== '' ? ' · ' . mb_substr($note, 0, 150) : '');
+    $pdo->prepare("INSERT INTO expenses (employee_id, amount, reason, kind, created_at) VALUES (?,?,?,'dc',?)")
+        ->execute([(int)$u['id'], $lech, $ly, time()]);
+    $pdo->exec('COMMIT');
+  } catch (Throwable $e) {
+    try { $pdo->exec('ROLLBACK'); } catch (Throwable $e2) {}
+    throw $e;
+  }
+  shAudit((int)$u['id'], 'cash_adjust', $ly);
+  out(['ok' => true, 'drawer' => gDrawer()]);
 }
 
 case 'expense_del': {
@@ -1881,9 +1928,10 @@ case 'expense_del': {
   $st->execute([$id]);
   $x = $st->fetch();
   if (!$x) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
+  if ($x['kind'] === 'dc' && !gLaQuanLy($u)) out(['ok' => false, 'error' => 'Chỉ quản lý mới huỷ được khoản chỉnh tiền đầu ca.'], 403);
   gDuocXoa($u, $x['close_id'] === null ? null : (int)$x['close_id'], $x['employee_id']);
   db()->prepare('DELETE FROM expenses WHERE id = ?')->execute([$id]);
-  shAudit((int)$u['id'], 'expense_del', "#$id {$x['amount']} {$x['reason']}");
+  shAudit((int)$u['id'], 'expense_del', "#$id {$x['kind']} {$x['amount']} {$x['reason']}");
   out(['ok' => true]);
 }
 
@@ -2010,14 +2058,14 @@ case 'drawer_close': {
     $pdo->prepare('INSERT INTO shift_closes (work_date, shift_id, shift_name, employee_id, opened_at, closed_at,
                      opening_cash, sales_cash, sales_transfer, member_cash, member_transfer, expense_cash,
                      expected_cash, counted_cash, diff, handover_cash, open_adjust, float_cash, mid, note,
-                     debt_cash, debt_transfer, debt_sale)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+                     debt_cash, debt_transfer, debt_sale, income_cash, adjust_cash)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         ->execute([shToday($now), $sid ?: null, $tenCa, $nguoi, $d['opened_at'], $now,
                    $d['opening_cash'], $d['sales_cash'], $d['sales_transfer'], $d['member_cash'],
                    $d['member_transfer'], $d['expense_cash'], $d['expected_cash'], $counted,
                    $counted - $d['expected_cash'], $handover, $d['open_adjust'], $d['float_cash'],
                    inp('mid') ? 1 : 0, trim((string)inp('note', '')),
-                   $d['debt_cash'], $d['debt_transfer'], $d['debt_sale']]);
+                   $d['debt_cash'], $d['debt_transfer'], $d['debt_sale'], $d['income_cash'], $d['adjust_cash']]);
     $cid = (int)$pdo->lastInsertId();
     /* Đối chiếu piGym: gói nào lễ tân đã thấy bên piGym thì đánh dấu; số
        lượt piGym ghi trong ca để chủ so với số app ghi. */
@@ -2080,13 +2128,13 @@ case 'drawer_rut': {
     $pdo->prepare('INSERT INTO shift_closes (work_date, shift_id, shift_name, employee_id, opened_at, closed_at,
                      opening_cash, sales_cash, sales_transfer, member_cash, member_transfer, expense_cash,
                      expected_cash, counted_cash, diff, handover_cash, open_adjust, float_cash, mid, rut, note,
-                     debt_cash, debt_transfer, debt_sale)
-                   VALUES (?,NULL,\'\',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,1,?,?,?,?)')
+                     debt_cash, debt_transfer, debt_sale, income_cash, adjust_cash)
+                   VALUES (?,NULL,\'\',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,1,?,?,?,?,?,?)')
         ->execute([shToday($now), (int)$u['id'], $d['opened_at'], $now,
                    $d['opening_cash'], $d['sales_cash'], $d['sales_transfer'], $d['member_cash'],
                    $d['member_transfer'], $d['expense_cash'], $d['expected_cash'], $counted,
                    $counted - $d['expected_cash'], $de, $d['open_adjust'], $de, trim((string)inp('note', '')),
-                   $d['debt_cash'], $d['debt_transfer'], $d['debt_sale']]);
+                   $d['debt_cash'], $d['debt_transfer'], $d['debt_sale'], $d['income_cash'], $d['adjust_cash']]);
     $cid = (int)$pdo->lastInsertId();
     foreach (['sales', 'memberships', 'expenses', 'shift_checks', 'debt_payments'] as $b)
       $pdo->exec("UPDATE $b SET close_id = $cid WHERE close_id IS NULL");
@@ -2226,7 +2274,7 @@ case 'revenue': {
   $mem  = $lay("SELECT price, method, created_at, member_id, kind FROM memberships
                  WHERE method IN ('cash','transfer') AND created_at >= ? AND created_at < ?");
   $sal  = $lay('SELECT total, method, created_at FROM sales WHERE created_at >= ? AND created_at < ?');
-  $exp  = $lay('SELECT amount, created_at FROM expenses WHERE created_at >= ? AND created_at < ?');
+  $exp  = $lay("SELECT amount, created_at FROM expenses WHERE kind = 'chi' AND created_at >= ? AND created_at < ?");
   gTheoNgay($mem, 'price', $ngay, 'member');
   gTheoNgay($sal, 'total', $ngay, 'sale');
   gTheoNgay($exp, 'amount', $ngay, 'expense');
@@ -2300,7 +2348,7 @@ case 'gym_today': {
     'member_n'=> $so("SELECT COUNT(*) FROM memberships WHERE kind = 'goi' AND method IN ('cash','transfer') AND created_at >= ? AND created_at < ?", [$tu, $den]),
     'luuy'    => $so("SELECT COUNT(*) FROM members WHERE (kind = 'kho' OR no_fp = 1) AND end_date > ?", [$nay]),
     'sale'    => $so('SELECT COALESCE(SUM(total),0) FROM sales WHERE created_at >= ? AND created_at < ?', [$tu, $den]),
-    'expense' => $so('SELECT COALESCE(SUM(amount),0) FROM expenses WHERE created_at >= ? AND created_at < ?', [$tu, $den]),
+    'expense' => $so("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE kind = 'chi' AND created_at >= ? AND created_at < ?", [$tu, $den]),
     'active'  => $so('SELECT COUNT(*) FROM members WHERE end_date > ?', [$nay]),
     'expiring'=> $so('SELECT COUNT(*) FROM members WHERE end_date > ? AND end_date <= ?', [$nay, shAddDays($nay, 5)]),
     'drawer'  => gDrawer(),

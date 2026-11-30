@@ -969,12 +969,12 @@ details.quayout{margin-top:6px;padding:12px 14px}
 #vtHop{position:fixed;inset:0;z-index:90;display:flex;align-items:flex-start;justify-content:center;
   padding:6vh 16px 16px;background:rgba(0,0,0,.45)}
 #vtHop[hidden]{display:none}
-.vtkq{width:100%;max-width:420px;background:var(--bg2);border:3px solid var(--line);border-radius:18px;
+.vtkq{width:100%;max-width:480px;background:var(--bg2);border:3px solid var(--line);border-radius:18px;
   padding:20px;text-align:center;box-shadow:var(--shadow)}
 .vtkq.ok{border-color:var(--ok)} .vtkq.het{border-color:var(--bad)} .vtkq.khong{border-color:var(--warn)}
-.vtanh{display:block;width:180px;height:180px;margin:0 auto 12px;border-radius:16px;object-fit:cover;background:var(--bg3)}
-.vtanh.trong{display:flex;align-items:center;justify-content:center;font-size:72px;opacity:.5}
-.vtten{font-size:24px;font-weight:700;line-height:1.25}
+.vtanh{display:block;width:min(320px,70vw);height:min(320px,70vw);margin:0 auto 12px;border-radius:16px;object-fit:cover;background:var(--bg3)}
+.vtanh.trong{display:flex;align-items:center;justify-content:center;font-size:110px;opacity:.5}
+.vtten{font-size:28px;font-weight:700;line-height:1.25}
 .vtto{font-size:19px;font-weight:700;margin:6px 0 2px}
 .vtto.con{color:var(--ok)} .vtto.sap{color:var(--warn)} .vtto.het,.vtto.chua{color:var(--bad)} .vtto.bl{color:var(--acc)}
 .vtkq.khong .vtto{color:var(--warn)}
@@ -999,3 +999,7 @@ details.quayout{margin-top:6px;padding:12px 14px}
 .vtdong:hover:not([disabled]){background:var(--bg3)} .vtdong[disabled]{cursor:default;opacity:.8}
 .vtdong .vtto{font-size:12px;margin:0}
 .vtdong .vtto.khong{color:var(--warn)}
+
+/* Ô chủ chỉnh tiền đầu ca, nằm trong thẻ két ở Quầy. */
+.dcket{margin-top:12px;padding-top:12px;border-top:1px dashed var(--line)}
+.dcket .kdong{margin-bottom:10px}

@@ -391,7 +391,8 @@ CREATE TABLE IF NOT EXISTS expenses (
   amount      INTEGER NOT NULL,
   reason      TEXT    NOT NULL DEFAULT '',
   close_id    INTEGER,
-  created_at  INTEGER NOT NULL
+  created_at  INTEGER NOT NULL,
+  kind        TEXT    NOT NULL DEFAULT 'chi'   -- chi | thu (tiền ngoài luồng bỏ vào) | dc (chủ chỉnh tiền đầu ca, có dấu)
 );
 CREATE INDEX IF NOT EXISTS idx_exp_close ON expenses(close_id);
 
@@ -423,6 +424,8 @@ CREATE TABLE IF NOT EXISTS shift_closes (
   member_cash     INTEGER NOT NULL DEFAULT 0,
   member_transfer INTEGER NOT NULL DEFAULT 0,
   expense_cash    INTEGER NOT NULL DEFAULT 0,
+  income_cash     INTEGER NOT NULL DEFAULT 0,  -- thu vào két ngoài bán hàng
+  adjust_cash     INTEGER NOT NULL DEFAULT 0,  -- chủ chỉnh tiền đầu ca (có dấu)
   expected_cash   INTEGER NOT NULL DEFAULT 0,
   counted_cash    INTEGER NOT NULL DEFAULT 0,
   diff            INTEGER NOT NULL DEFAULT 0,  -- đếm được − phải có; âm là thiếu

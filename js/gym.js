@@ -125,6 +125,20 @@ const lechTien = (n, gon) => n === 0 ? `<span class="badge on">${gon ? 'khớp' 
   : n < 0 ? `<span class="badge bad">${gon ? 'thiếu ' + tienK(-n) : 'Thiếu ' + dong(-n)}</span>`
   : `<span class="badge warn">${gon ? 'dư ' + tienK(n) : 'Dư ' + dong(n)}</span>`;
 
+/* Số tiền có dấu: +10.000đ / −20.000đ. */
+const soDau = n => (n > 0 ? '+' : n < 0 ? '−' : '') + dong(Math.abs(n));
+
+/* Ô chỉnh tiền đầu ca: gõ tới đâu hiện chênh tới đó. */
+document.addEventListener('input', e => {
+  if (!e.target || e.target.id !== 'dcTien') return;
+  const o = document.getElementById('dcLech');
+  if (!o) return;
+  const v = e.target.value.trim();
+  const lech = v ? (v === '0' ? 0 : doiTien(v)) - Number(e.target.dataset.cu) : 0;
+  o.innerHTML = !v ? '' : lech === 0 ? 'Đúng bằng số đang tính.'
+    : `Sẽ ghi một dòng chỉnh <b>${soDau(lech)}</b> vào két.`;
+});
+
 /* Kéo thả để xếp thứ tự.
 
    Dùng pointer events nên chạy cả chuột lẫn ngón tay — kéo thả kiểu HTML5
@@ -1010,10 +1024,13 @@ pos(d, products, cat){
           <div class="dim">Tiền mặt trong két (máy tính)</div>
           <div class="ketso">${dong(k.expected_cash)}</div>
           <div class="dim">Ca này: thu tiền mặt ${dong(k.sales_cash + k.member_cash + (k.debt_cash || 0))} · chuyển khoản ${dong(k.transfer)}
-            ${k.expense_cash ? ' · chi ' + dong(k.expense_cash) : ''}${k.debt_sale ? ' · 📒 ghi nợ ' + dong(k.debt_sale) : ''}</div>
-          ${k.last_close && k.last_close.rut ? `<div class="mdinh"><span>Tiền mặc định</span><b>${dong(k.opening_cash)}</b>
-              <span class="dim">${esc(k.last_close.who || '')} để lại ${ngayGio(k.last_close.closed_at)}</span></div>` : ''}
-          ${API.isManager() && !nhan ? `<button class="btn nho" data-act="tab" data-id="rutKet" style="margin-top:10px">💵 Rút két cuối ngày ›</button>` : ''}
+            ${k.income_cash ? ' · thu vào ' + dong(k.income_cash) : ''}${k.expense_cash ? ' · chi ' + dong(k.expense_cash) : ''}${k.debt_sale ? ' · 📒 ghi nợ ' + dong(k.debt_sale) : ''}</div>
+          ${k.last_close && k.last_close.rut ? `<div class="mdinh"><span>Tiền mặc định</span><b>${dong(k.opening_cash + (k.adjust_cash || 0))}</b>
+              <span class="dim">${esc(k.last_close.who || '')} để lại ${ngayGio(k.last_close.closed_at)}${k.adjust_cash ? ' · đã chỉnh ' + soDau(k.adjust_cash) : ''}</span></div>` : ''}
+          ${API.isManager() ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
+              ${!nhan ? `<button class="btn nho" data-act="tab" data-id="rutKet">💵 Rút két cuối ngày ›</button>` : ''}
+              <button class="btn nho ghost" data-act="dcMo">✏️ Chỉnh tiền đầu ca</button></div>
+            ${App.moDc ? Views.dcKet(k) : ''}` : ''}
         </div>
 
         ${Views.demNhanh(App.demTo || {}, k.expected_cash, !!nhan, App.demMo)}
@@ -1021,12 +1038,17 @@ pos(d, products, cat){
         <div id="cart"></div>
 
         <details class="card chi" ${App.moChi ? 'open' : ''} ${khoa ? 'hidden' : ''}>
-          <summary data-act="chiMo">− Chi tiền từ két</summary>
+          <summary data-act="chiMo">± Chi ra / Thu vào két</summary>
+          <div class="seg" style="margin-top:10px">
+            <button data-act="chiLoai" data-v="chi" class="${App.chiLoai === 'thu' ? '' : 'on'}">− Chi ra</button>
+            <button data-act="chiLoai" data-v="thu" class="${App.chiLoai === 'thu' ? 'on' : ''}">+ Thu vào</button>
+          </div>
           <div class="hai" style="margin-top:10px">
             <div class="field"><label>Số tiền</label><input id="chiTien" inputmode="numeric" placeholder="20 = 20.000đ"></div>
-            <div class="field"><label>Chi cho việc gì</label><input id="chiLyDo" placeholder="mua đá, nước lau sàn…" autocomplete="off"></div>
+            <div class="field"><label>${App.chiLoai === 'thu' ? 'Tiền ở đâu ra' : 'Chi cho việc gì'}</label>
+              <input id="chiLyDo" placeholder="${App.chiLoai === 'thu' ? 'chủ bỏ thêm tiền lẻ, khách gửi lại…' : 'mua đá, nước lau sàn…'}" autocomplete="off"></div>
           </div>
-          <button class="btn" data-act="chiLuu">Ghi khoản chi</button>
+          <button class="btn" data-act="chiLuu">${App.chiLoai === 'thu' ? 'Ghi khoản thu vào' : 'Ghi khoản chi'}</button>
         </details>
         ${API.isManager() && !d.test_until ? `<div class="card thumode">
           <div class="grow"><b>🧪 Thử quy trình</b><div class="dim">Bỏ chặn giờ ca và GPS trong 2 tiếng để giả lập vào ca → nhận ca → chốt ca → ra ca.</div></div>
@@ -1095,10 +1117,10 @@ dsKet(items, xoaDuoc, pg){
   const nut = `<div class="seg ketxem">
       <button data-act="ketXem" data-v="gio" class="${theoMuc ? '' : 'on'}">🕒 Theo giờ</button>
       <button data-act="ketXem" data-v="muc" class="${theoMuc ? 'on' : ''}">🗂 Theo mục</button></div>`;
-  const loai = {sale: '🥤', member: '🎫', expense: '−', check: '🔁', debtpay: '📒'};
+  const loai = {sale: '🥤', member: '🎫', expense: '−', income: '+', adjust: '✏️', check: '🔁', debtpay: '📒'};
   const tien = r => r.method === 'debt' && r.type === 'sale'
     ? `<span class="tienkh ghino">${dong(r.amount)}<i>chưa thu</i></span>`
-    : r.type === 'check'
+    : r.type === 'check' || r.type === 'adjust'
     ? (r.amount ? `<span class="tienkh ${r.amount < 0 ? 'am' : ''}">${r.amount > 0 ? '+' : '−'}${dong(Math.abs(r.amount))}</span>` : '')
     : `<span class="tienkh ${r.amount < 0 ? 'am' : ''}">${r.amount < 0 ? '−' + dong(-r.amount) : dong(r.amount)}</span>`;
   const dong1 = r => `<div class="item${r.type === 'check' ? ' nhanca' : ''}">
@@ -1112,8 +1134,8 @@ dsKet(items, xoaDuoc, pg){
       ${xoaDuoc && r.can_del ? `<button class="xoa" data-act="ketXoa" data-type="${r.type}" data-id="${r.id}" title="Huỷ khoản này">×</button>` : ''}
     </div>`;
   if (!theoMuc) return nut + `<div class="list">${items.map(dong1).join('')}</div>`;
-  const MUC = [['sale', '🥤 Bán hàng'], ['member', '🎫 Gói tập & dịch vụ'], ['debtpay', '📒 Khách trả nợ'],
-               ['expense', '− Chi'], ['check', '🔁 Nhận ca']];
+  const MUC = [['adjust', '✏️ Chỉnh tiền đầu ca'], ['sale', '🥤 Bán hàng'], ['member', '🎫 Gói tập & dịch vụ'],
+               ['debtpay', '📒 Khách trả nợ'], ['income', '+ Thu vào'], ['expense', '− Chi'], ['check', '🔁 Nhận ca']];
   return nut + MUC.map(([t, ten]) => {
     const ds = items.filter(r => r.type === t);
     if (!ds.length) return '';
@@ -1123,7 +1145,7 @@ dsKet(items, xoaDuoc, pg){
     const ck = thu.filter(r => r.method === 'transfer').reduce((a, r) => a + r.amount, 0);
     return `<div class="ketmuc">
       <div class="ketmuchead"><b class="grow">${ten} <span class="dim">· ${ds.length}</span></b>
-        ${t === 'check' ? '' : `<span class="tienkh ${tong < 0 ? 'am' : ''}">${tong < 0 ? '−' + dong(-tong) : dong(tong)}</span>`}</div>
+        ${t === 'check' ? '' : `<span class="tienkh ${tong < 0 ? 'am' : ''}">${tong < 0 ? '−' + dong(-tong) : (t === 'adjust' && tong > 0 ? '+' : '') + dong(tong)}</span>`}</div>
       ${ck && t !== 'expense' ? `<div class="dim ketmucck">trong đó chuyển khoản ${dong(ck)} · tiền mặt ${dong(tong - ck)}</div>` : ''}
       ${ds.length > thu.length ? `<div class="dim ketmucck">ghi nợ chưa thu ${dong(ds.filter(r => !thu.includes(r)).reduce((a, r) => a + r.amount, 0))} (không tính vào tổng)</div>` : ''}
       <div class="list">${ds.map(dong1).join('')}</div>
@@ -1175,15 +1197,43 @@ gioHang(products, cart, method, no, noDs){
 
 /* ---------------- giao ca: nhận ca / chốt ca ---------------- */
 
+/* Dòng "chủ chỉnh tiền đầu ca" ở màn nhận ca / rút két. */
+dongDc(k){
+  return k.adjust_cash ? `<div class="kdong canh"><span>✏️ Chủ đã chỉnh tiền đầu ca</span><b>${soDau(k.adjust_cash)}</b></div>` : '';
+},
+
+/* Ô chỉnh tiền đầu ca (chủ / quản lý, làm từ xa được). Gõ số tiền đầu ca
+   ĐÚNG — máy tự tính khoản chênh và ghi một dòng vào két. */
+dcKet(k){
+  const cu = k.opening_cash + (k.adjust_cash || 0);
+  const r = k.received;
+  return `<div class="dcket">
+    <div class="kdong"><span>Tiền đầu ca đang tính${k.adjust_cash ? ` <span class="dim">(để lại ${dong(k.opening_cash)}, đã chỉnh ${soDau(k.adjust_cash)})</span>` : ''}</span><b>${dong(cu)}</b></div>
+    <div class="field"><label>Tiền đầu ca đúng là</label>
+      <input id="dcTien" class="sotien" inputmode="numeric" placeholder="gõ 510 là 510.000đ" data-cu="${cu}"></div>
+    <div class="field"><label>Lý do <span class="dim">(không bắt buộc)</span></label>
+      <input id="dcLyDo" placeholder="đã kiểm, lệch tiền lẻ…" autocomplete="off"></div>
+    <div id="dcLech" class="dim" style="margin:-4px 0 10px"></div>
+    ${r ? `<p class="canhchu" style="margin:0 0 10px">Ca ${esc(r.shift_name)} đang do ${esc(r.who || '')} giữ — chỉnh bây giờ thì
+      số phải có lúc chốt ca này đổi theo.</p>` : `<p class="dim" style="margin:0 0 10px">Người nhận ca sau sẽ đếm theo số mới.</p>`}
+    <div class="row" style="gap:8px">
+      <button class="btn ghost nho" data-act="dcMo">Thôi</button>
+      <button class="btn pri grow" data-act="dcLuu" data-cu="${cu}">Lưu tiền đầu ca</button>
+    </div>
+  </div>`;
+},
+
 /* Bảng cộng trừ của két, dùng chung cho màn chốt và biên bản đã chốt. */
 bangKet(k){
   const d = (ten, so, cls) => `<div class="kdong ${cls || ''}"><span>${ten}</span><b>${so}</b></div>`;
   return `<div class="card kebang">
     ${d('Tiền đầu ca (ca trước để lại)', dong(k.opening_cash))}
+    ${k.adjust_cash ? d('✏️ Chủ chỉnh tiền đầu ca', soDau(k.adjust_cash), 'canh') : ''}
     ${k.open_adjust ? d('± Lệch lúc nhận ca', (k.open_adjust > 0 ? '+' : '−') + dong(Math.abs(k.open_adjust)), 'canh') : ''}
     ${d('+ Bán hàng, tiền mặt', dong(k.sales_cash))}
     ${d('+ Gói tập & dịch vụ, tiền mặt', dong(k.member_cash))}
     ${k.debt_cash ? d('+ Khách trả nợ, tiền mặt', dong(k.debt_cash)) : ''}
+    ${k.income_cash ? d('+ Thu vào két (ngoài bán hàng)', dong(k.income_cash)) : ''}
     ${d('− Chi từ két', dong(k.expense_cash))}
     ${d('= Tiền mặt phải có', dong(k.expected_cash), 'tong')}
     ${d('Chuyển khoản — đối chiếu app ngân hàng', dong(k.sales_transfer + k.member_transfer + (k.debt_transfer || 0)), 'ck')}
@@ -1231,13 +1281,14 @@ giaoCa(d, gc){
     ${caDau ? `<div class="card mdbox">
         <b>Đếm tiền mặc định trong két</b>
         <p class="dim" style="margin:4px 0 0">${esc(lc.who || 'Quản lý')} rút két lúc ${ngayGio(lc.closed_at)}, để lại
-          <b>${dong(k.opening_cash)}</b> làm tiền mặc định. Đếm hết tiền trong két, gõ số đếm được bên dưới.</p>
+          <b>${dong(k.opening_cash + (k.adjust_cash || 0))}</b> làm tiền mặc định${k.adjust_cash ? ' (đã chỉnh lại)' : ''}. Đếm hết tiền trong két, gõ số đếm được bên dưới.</p>
       </div>` : chuaRut ? `<p class="canhchu">Lần chốt trước là ca ${esc(lc.shift_name || '?')} lúc ${ngayGio(lc.closed_at)} — quản lý chưa rút két,
         két còn nguyên ${dong(k.opening_cash)} ca đó để lại.</p>` : ''}
     ${mo ? `<div class="card kebang">
         ${lc ? `<div class="kdong"><span>${lc.rut ? 'Tiền mặc định · ' + esc(lc.who || '') + ' rút két' : 'Ca ' + esc(lc.shift_name || '?') + ' · ' + esc(lc.who || '') + ' chốt'} lúc ${ngayGio(lc.closed_at)}, để lại</span><b>${dong(k.opening_cash)}</b></div>`
                        : `<div class="kdong"><span>Chưa có ca nào chốt trước đó</span><b>${dong(k.opening_cash)}</b></div>`}
-        ${k.expected_cash !== k.opening_cash ? `<div class="kdong"><span>Thu / chi từ lúc đó tới giờ</span><b>${dong(k.expected_cash - k.opening_cash)}</b></div>` : ''}
+        ${Views.dongDc(k)}
+        ${k.expected_cash !== k.opening_cash + (k.adjust_cash || 0) ? `<div class="kdong"><span>Thu / chi từ lúc đó tới giờ</span><b>${soDau(k.expected_cash - k.opening_cash - (k.adjust_cash || 0))}</b></div>` : ''}
         <div class="kdong tong"><span>Trong két phải có</span><b>${dong(k.expected_cash)}</b></div>
       </div>` : Views.bangKet(k)}
     ${Views.demTo(gc)}
@@ -1425,7 +1476,8 @@ rutKet(d, gc){
     <div class="card kebang">
       ${lc ? `<div class="kdong"><span>${lc.rut ? esc(lc.who || '') + ' rút két' : 'Ca ' + esc(lc.shift_name || '?') + ' · ' + esc(lc.who || '') + ' chốt'} lúc ${ngayGio(lc.closed_at)}, để lại</span><b>${dong(k.opening_cash)}</b></div>`
            : `<div class="kdong"><span>Chưa có lần chốt nào</span><b>${dong(k.opening_cash)}</b></div>`}
-      ${k.expected_cash !== k.opening_cash ? `<div class="kdong"><span>Thu / chi sau đó (chưa vào ca nào)</span><b>${dong(k.expected_cash - k.opening_cash)}</b></div>` : ''}
+      ${Views.dongDc(k)}
+      ${k.expected_cash !== k.opening_cash + (k.adjust_cash || 0) ? `<div class="kdong"><span>Thu / chi sau đó (chưa vào ca nào)</span><b>${soDau(k.expected_cash - k.opening_cash - (k.adjust_cash || 0))}</b></div>` : ''}
       <div class="kdong tong"><span>Trong két phải có</span><b>${dong(k.expected_cash)}</b></div>
     </div>
     ${lc && lc.rut ? `<p class="canhchu">Lần gần nhất đã là rút két (${ngayGio(lc.closed_at)}). Rút lại thì tính từ số tiền mặc định lần đó để lại.</p>` : ''}
@@ -1624,6 +1676,12 @@ closeDay(d){
             <i>${gioPhut(x.at)} · ${esc(x.who || '')}</i></span><span class="tienkh">${dong(x.amount)}</span></button>`).join('')
           + (t.debt_pays || []).map(x => `<button class="ctdong" data-act="memOpen" data-id="${x.member_id}"><span class="grow"><b>${esc(x.member)}</b> trả nợ
             <i>${gioPhut(x.at)} · ${esc(x.who || '')}</i></span><span class="tienkh">${dong(x.amount)}<i>${x.method === 'transfer' ? 'CK' : 'TM'}</i></span></button>`).join('')) : '')
+      + ((t.adjusts || []).length ? khung('c-no', '✏️ Chỉnh tiền đầu ca', soDau(t.adjusts.reduce((s, x) => s + x.amount, 0)),
+        t.adjusts.map(x => `<div class="ctdong"><span class="grow">${esc(x.reason)} <i>${gioPhut(x.at)} · ${esc(x.who || '')}</i></span>
+          <span class="tienkh ${x.amount < 0 ? 'am' : ''}">${soDau(x.amount)}</span></div>`).join('')) : '')
+      + ((t.incomes || []).length ? khung('c-ban', '+ Thu vào két', dong(t.incomes.reduce((s, x) => s + x.amount, 0)),
+        t.incomes.map(x => `<div class="ctdong"><span class="grow">${esc(x.reason)} <i>${gioPhut(x.at)} · ${esc(x.who || '')}</i></span>
+          <span class="tienkh">+${dong(x.amount)}</span></div>`).join('')) : '')
       + (t.expenses.length ? khung('c-chi', '− Chi từ két', dong(t.expenses.reduce((s, x) => s + x.amount, 0)),
         t.expenses.map(x => `<div class="ctdong"><span class="grow">${esc(x.reason)} <i>${gioPhut(x.at)} · ${esc(x.who || '')}</i></span>
           <span class="tienkh am">−${dong(x.amount)}</span></div>`).join('')) : '');
@@ -1636,7 +1694,7 @@ closeDay(d){
           <div class="dim">${esc(c.who || '')} rút ${gioPhut(c.closed_at)}</div></div>
         <div class="dauhieu">${lechTien(c.diff, true)}</div>
       </div>
-      ${c.detail.memberships.length || c.detail.sales_n || c.detail.expenses.length ? phan(c) : ''}
+      ${c.detail.memberships.length || c.detail.sales_n || c.detail.expenses.length || (c.detail.incomes || []).length || (c.detail.adjusts || []).length ? phan(c) : ''}
       <div class="ctphan c-ket">
         <div class="ctmuc"><b>💵 Két</b><span></span></div>
         <div class="kdong"><span>Phải có · đếm được</span><b>${dong(c.expected_cash)} · ${dong(c.counted_cash)}</b></div>
@@ -3020,19 +3078,40 @@ Object.assign(App, {
       posSell:  () => this.ban(el),
       gioToi:   () => { const c = document.getElementById('cart'); if (c) c.scrollIntoView({behavior: 'smooth', block: 'center'}); },
       chiMo:    () => { this.moChi = !el.parentElement.open; },
+      chiLoai:  () => {
+        /* Đổi Chi ra / Thu vào mà giữ số đã gõ. */
+        const giu = ['chiTien', 'chiLyDo'].map(i => (document.getElementById(i) || {}).value || '');
+        this.chiLoai = el.dataset.v; this.moChi = true; this.render();
+        ['chiTien', 'chiLyDo'].forEach((i, n) => { const o = document.getElementById(i); if (o) o.value = giu[n]; });
+      },
       chiLuu:   async () => {
+        const thu = this.chiLoai === 'thu';
         const tien = doiTien(document.getElementById('chiTien').value);
         const ly = document.getElementById('chiLyDo').value.trim();
-        if (!tien) return toast('Nhập số tiền chi', 'warn');
-        if (!ly) return toast('Ghi chi cho việc gì', 'warn');
+        if (!tien) return toast(thu ? 'Nhập số tiền thu vào' : 'Nhập số tiền chi', 'warn');
+        if (!ly) return toast(thu ? 'Ghi tiền này ở đâu ra' : 'Ghi chi cho việc gì', 'warn');
         el.disabled = true;
-        try{ await API.call('expense_add', {amount: tien, reason: ly}); this.moChi = false;
-             toast(`Đã ghi chi ${dong(tien)}`, 'ok'); this.render(); }
+        try{ await API.call('expense_add', {amount: tien, reason: ly, kind: thu ? 'thu' : 'chi'}); this.moChi = false;
+             this.chiLoai = 'chi';
+             toast(thu ? `Đã ghi thu vào ${dong(tien)}` : `Đã ghi chi ${dong(tien)}`, 'ok'); this.render(); }
+        catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+      },
+      dcMo:     () => { this.moDc = !this.moDc; this.render(); },
+      dcLuu:    async () => {
+        const o = document.getElementById('dcTien');
+        const v = o ? o.value.trim() : '';
+        if (!v) return toast('Gõ số tiền đầu ca đúng', 'warn');
+        const tien = v === '0' ? 0 : doiTien(v);
+        el.disabled = true;
+        try{ await API.call('cash_adjust', {amount: tien, from: Number(el.dataset.cu),
+               reason: (document.getElementById('dcLyDo') || {}).value || ''});
+             this.moDc = false; toast(`Đã đặt tiền đầu ca ${dong(tien)}`, 'ok'); this.render(); }
         catch(e){ el.disabled = false; toast(e.message, 'bad'); }
       },
       ketXoa: async () => {
         if (!this.hoiLai(el, '✓?', '×')) return;
-        const lenh = {sale: 'sale_del', member: 'membership_del', expense: 'expense_del', debtpay: 'debt_pay_del'}[el.dataset.type];
+        const lenh = {sale: 'sale_del', member: 'membership_del', expense: 'expense_del', income: 'expense_del',
+                      adjust: 'expense_del', debtpay: 'debt_pay_del'}[el.dataset.type];
         try{ await API.call(lenh, {id}); toast('Đã huỷ', 'ok'); this.render(); }
         catch(e){ toast(e.message, 'bad'); }
       },
