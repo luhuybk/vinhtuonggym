@@ -563,3 +563,17 @@ CREATE TABLE IF NOT EXISTS member_fps (
   created_at  INTEGER NOT NULL,
   UNIQUE (member_id, finger)
 );
+
+/* Lượt khách vào tập — ghi khi khách quét vân tay ở quầy (via 'fp'), hoặc
+   lễ tân bấm tay cho vào (via 'tay'). Một khách quét lại trong 30 phút chỉ
+   tính một lượt. */
+CREATE TABLE IF NOT EXISTS checkins (
+  id          INTEGER PRIMARY KEY,
+  member_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  day         TEXT    NOT NULL,
+  at          INTEGER NOT NULL,
+  via         TEXT    NOT NULL DEFAULT 'fp',
+  employee_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_ci_member ON checkins(member_id, at);
+CREATE INDEX IF NOT EXISTS idx_ci_day    ON checkins(day);

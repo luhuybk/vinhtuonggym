@@ -21,7 +21,7 @@ const read = p => fs.readFileSync(path.join(dir, p), 'utf8');
 const boV = s => s.replace(/((?:href|src)="(?:css|js)\/[^"?]+)\?v=[^"]*"/g, '$1"');
 const readSrc = p => p === 'index.html' ? boV(read(p)) : read(p);
 
-const JS = ['js/api.js', 'js/anh.js', 'js/views.js', 'js/app.js', 'js/gym.js'];
+const JS = ['js/api.js', 'js/anh.js', 'js/views.js', 'js/app.js', 'js/gym.js', 'js/vantay.js'];
 
 /* ---------- mã phiên bản: đổi khi và chỉ khi mã nguồn đổi ---------- */
 const srcFiles = ['index.html', 'css/style.css', ...JS];

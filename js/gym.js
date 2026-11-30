@@ -778,6 +778,49 @@ saoLuu(r){
   </div>`;
 },
 
+/* Nút lấy vân tay — chỉ hiện ở máy có chương trình vân tay đang chạy.
+   Chưa có mẫu thì ai cũng lấy được; lấy lại (đè mẫu cũ) chỉ chủ / quản lý. */
+nutVanTay(d){
+  const ql = d.can_manage, fp = d.fps || [];
+  const co = n => fp.some(f => f.finger === n);
+  if (!VanTay.duocDung()) return '';
+  if (!VanTay.san()) return '<div class="dim" style="margin-top:4px">Lấy vân tay: mở chương trình vân tay ở máy quầy</div>';
+  const nut = [];
+  if (!co(0)) nut.push('<button class="btn pri nho" data-act="fpLay" data-f="0">🖐 Lấy vân tay</button>');
+  else if (ql) nut.push('<button class="btn ghost nho" data-act="fpLay" data-f="0">🖐 Lấy lại ngón 1</button>');
+  if (co(0) && !co(1)) nut.push('<button class="btn ghost nho" data-act="fpLay" data-f="1">➕ Thêm ngón 2</button>');
+  else if (co(1) && ql) nut.push('<button class="btn ghost nho" data-act="fpLay" data-f="1">🖐 Lấy lại ngón 2</button>');
+  return nut.length ? `<div class="row nutanh">${nut.join('')}</div>` : '';
+},
+
+/* Màn "Máy vân tay": chương trình quầy có chạy không, bao nhiêu mẫu,
+   lần quét gần nhất. Chủ / quản lý bật / tắt vân tay cho máy đang dùng. */
+vanTay(){
+  const tt = VanTay.tt, c = VanTay.cuoi, quay = API.user.role === 'counter';
+  const bat = quay || VanTay.batTrenMayNay();
+  return `<div class="wrap">
+    <button class="lui" data-act="tab" data-id="more">‹ Thêm</button>
+    <h2>Máy vân tay</h2>
+    ${quay ? '' : `<button class="bat${bat ? ' on' : ''}" data-act="vtBat" style="margin:8px 0 12px">
+        <span class="hop">${bat ? '✓' : ''}</span>
+        <span class="grow"><b>Máy này có đầu đọc vân tay</b>
+          <span class="dim">bật trên máy tính quầy (hoặc máy tính có cắm đầu đọc). Máy quầy tự bật.</span></span></button>`}
+    ${!bat ? '' : `<div class="card">
+      ${!tt ? `<b style="color:var(--bad)">Chưa thấy chương trình vân tay</b>
+          <p class="dim" style="margin:4px 0 0">Mở biểu tượng <b>"Máy vân tay quầy"</b> ngoài màn hình máy tính (cài một lần bằng file CAI DAT.bat).
+          Nếu trình duyệt hỏi <b>"cho phép truy cập thiết bị trong mạng cục bộ"</b> thì bấm <b>Cho phép</b>.</p>`
+        : !tt.may ? `<b style="color:var(--bad)">Chương trình đang chạy nhưng không thấy đầu đọc</b>
+          <p class="dim" style="margin:4px 0 0">Kiểm tra dây USB đầu đọc, và tắt piGym (hai phần mềm không dùng chung đầu đọc cùng lúc được).</p>`
+        : `<b style="color:var(--ok)">✓ Sẵn sàng — khách đặt tay là nhận</b>
+          <div class="dim" style="margin-top:4px">${(tt.mau || 0).toLocaleString('vi-VN')} mẫu vân tay${tt.active ? ` · ${tt.active} mẫu khách còn hạn (so trước)` : ''} · chương trình bản ${esc(tt.ban || '')}</div>`}
+    </div>
+    ${c ? `<div class="card"><b>Lần quét gần nhất</b> <span class="dim">· ${gioPhut(Math.round(c.luc / 1000))}</span>
+      <div class="dim" style="margin-top:4px">${c.ok ? `Khớp: ${esc(c.ten || '#' + c.member_id)} · so ${c.ms_so} ms (mẫu thứ ${c.vi_tri + 1})`
+        : `Không khớp ai · đã so ${(c.mau || 0).toLocaleString('vi-VN')} mẫu trong ${c.ms_so} ms`} · chất lượng ảnh ${c.chat || '?'}</div></div>` : ''}
+    ${tt && tt.may ? '<button class="btn ghost" data-act="vtNap">↻ Tải lại mẫu vân tay</button>' : ''}`}
+  </div>`;
+},
+
 /* Ảnh chân dung + mẫu vân tay trong hồ sơ. Chưa có ảnh thì ai cũng chụp
    được; có rồi thì chỉ chủ / quản lý đổi (máy chủ cũng chặn). */
 anhVt(d){
@@ -790,6 +833,7 @@ anhVt(d){
         <div><b>🖐 Vân tay:</b> ${fp.length ? fp.map(f => `ngón ${f.finger + 1} <span class="dim">(${nguon(f.source)})</span>${ql
             ? ` <button class="xoa nho" data-act="fpDel" data-f="${f.finger}" title="Xoá mẫu vân tay này">×</button>` : ''}`).join(' · ')
           : '<span class="dim">chưa có</span>'}</div>
+        ${Views.nutVanTay(d)}
         <div style="margin-top:4px"><b>📷 Ảnh:</b> ${coAnh
           ? `<span class="dim">${nguon(d.photo_src)}${d.photo_src === 'app' && d.photo_at ? ' · ' + ngayGio(d.photo_at) : ''}</span>`
           : '<span class="dim">chưa có</span>'}</div>
@@ -1843,6 +1887,9 @@ Object.assign(App, {
         view.innerHTML = Views.debts(r.rows);
         break;
       }
+      case 'vanTay':
+        view.innerHTML = Views.vanTay();
+        break;
       case 'saoLuu': {
         if (!API.user || API.user.role !== 'owner'){ this.tab = 'more'; return this.render(); }
         view.innerHTML = Views.saoLuu(await API.call('backup_list'));
@@ -2087,6 +2134,12 @@ Object.assign(App, {
     this.rn.note  = document.getElementById('rnNote').value;
     const p = document.getElementById('rnPrice').value.trim();
     this.rn.price = p === '' ? null : doiTien(p);
+  },
+
+  /* Màn Máy vân tay tự cập nhật khi trạng thái đổi. */
+  veVanTay(){
+    const v = document.getElementById('view');
+    if (v && this.tab === 'vanTay') v.innerHTML = Views.vanTay();
   },
 
   /* Camera chụp ảnh chân dung trong hồ sơ (camera trước / webcam quầy). */
@@ -2689,6 +2742,29 @@ Object.assign(App, {
         catch(e){ toast(e.message, 'bad'); }
       },
       memRenew: () => this.batDauGiaHan(this.data.mem.member),
+      fpLay:    async () => {
+        const ngon = Number(el.dataset.f);
+        const cu = el.textContent;
+        el.disabled = true; el.textContent = 'Đặt tay theo hướng dẫn trên màn hình…';
+        try{
+          await VanTay.lay(this.memId, ngon);
+          toast('Đã lưu vân tay ngón ' + (ngon + 1), 'ok');
+          this.render();
+        }catch(e){
+          toast(e.message, 'bad');
+          el.disabled = false; el.textContent = cu;
+        }
+      },
+      vtBat:    () => {
+        try{ localStorage.setItem('shifthub.vantay', VanTay.batTrenMayNay() ? '0' : '1'); }catch(e){}
+        this.render();
+      },
+      vtNap:    async () => {
+        el.disabled = true; el.textContent = 'Đang tải lại…';
+        try{ VanTay.tt = VanTay.tt || {}; await VanTay.dongBo(true); toast(`Đã tải ${VanTay.tt.mau} mẫu`, 'ok'); }
+        catch(e){ toast(e.message, 'bad'); }
+        this.render();
+      },
       slNgay:   async () => {
         el.disabled = true; el.textContent = 'Đang sao lưu…';
         try{ const r = await API.call('backup_now'); toast('Đã sao lưu: ' + r.name, 'ok'); }

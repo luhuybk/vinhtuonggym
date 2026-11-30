@@ -114,6 +114,23 @@ function gVanTay(int $mid): array {
   }, $st->fetchAll());
 }
 
+/* Máy quầy + chủ / quản lý mới đụng tới mẫu vân tay (điện thoại nhân viên thì không). */
+function gVaiQuay(): array {
+  $u = shRequireUser();
+  if (!in_array($u['role'], ['counter', 'manager', 'owner'], true))
+    out(['ok' => false, 'error' => 'Vân tay chỉ dùng ở máy quầy.'], 403);
+  return $u;
+}
+/* Dấu phiên bản của bộ mẫu: đổi khi thêm / xoá mẫu, khi có khách gia hạn
+   (thứ tự ưu tiên đổi) và mỗi ngày mới. Máy quầy so dấu này để biết có
+   phải tải lại mẫu không. */
+function gFpVersion(): string {
+  $a = db()->query('SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(id), 0) FROM member_fps')->fetch(PDO::FETCH_NUM);
+  $st = db()->prepare('SELECT COALESCE(SUM(id), 0) FROM members WHERE end_date >= ?');
+  $st->execute([shToday()]);
+  return substr(sha1(shToday() . '|' . implode('|', $a) . '|' . $st->fetchColumn()), 0, 12);
+}
+
 /* ----- đợt 4: tập quá hạn, công nợ, thẻ HSSV ----- */
 
 function gSoQuaHan(): int { return max(1, (int)shSetting('gym_overdue_max', '3')); }
@@ -832,9 +849,13 @@ case 'member_get': {
   $st = db()->prepare('SELECT photo, source, created_at FROM member_photos WHERE member_id = ?');
   $st->execute([$id]);
   $anh = $st->fetch() ?: null;
+  $st = db()->prepare('SELECT MAX(at), SUM(at > ?) FROM checkins WHERE member_id = ?');
+  $st->execute([time() - 30 * 86400, $id]);
+  [$cuoi, $n30] = $st->fetch(PDO::FETCH_NUM);
+  $luot = ['last' => (int)$cuoi, 'n30' => (int)$n30];
   out(['ok' => true, 'member' => gMemberRow($m), 'history' => $ds, 'debt_rows' => $no, 'cards' => $the,
        'photo' => $anh ? $anh['photo'] : '', 'photo_src' => $anh ? $anh['source'] : '',
-       'photo_at' => $anh ? (int)$anh['created_at'] : 0, 'fps' => gVanTay($id),
+       'photo_at' => $anh ? (int)$anh['created_at'] : 0, 'fps' => gVanTay($id), 'visits' => $luot,
        'created_at' => (int)$m['created_at'], 'today' => shToday(), 'can_manage' => gLaQuanLy($u)]);
 }
 
@@ -1297,6 +1318,84 @@ case 'member_photo_del': {
   db()->prepare('DELETE FROM member_photos WHERE member_id = ?')->execute([$mid]);
   shAudit((int)$u['id'], 'member_photo_del', "#$mid");
   out(['ok' => true]);
+}
+
+/* Bộ mẫu cho chương trình vân tay ở máy quầy. Xếp khách còn hạn lên đầu,
+   rồi tới người vừa hết hạn — máy quầy so lần lượt và dừng ở người khớp
+   đầu tiên, nên khách đang tập được nhận ra nhanh nhất. check = 1: chỉ hỏi
+   dấu phiên bản (vài chục byte) để khỏi tải lại 3-4MB mẫu mỗi lần. */
+case 'fp_templates': {
+  gVaiQuay();
+  $ver = gFpVersion();
+  if (inp('check')) out(['ok' => true, 'version' => $ver]);
+  $st = db()->prepare('SELECT f.member_id, f.finger, f.fir FROM member_fps f JOIN members m ON m.id = f.member_id
+                        ORDER BY (m.end_date >= ?) DESC, m.end_date DESC, f.member_id, f.finger');
+  $st->execute([shToday()]);
+  $ds = array_map(function ($r) { return [(int)$r['member_id'], (int)$r['finger'], $r['fir']]; }, $st->fetchAll());
+  $st = db()->prepare('SELECT COUNT(*) FROM member_fps f JOIN members m ON m.id = f.member_id WHERE m.end_date >= ?');
+  $st->execute([shToday()]);
+  out(['ok' => true, 'version' => $ver, 'active' => (int)$st->fetchColumn(), 'rows' => $ds]);
+}
+
+/* Lưu mẫu vân tay vừa lấy ở quầy. Chưa có mẫu ngón đó thì máy quầy tự lưu;
+   đã có thì chỉ chủ / quản lý thay — thay được mẫu là cho người khác quét
+   tay mình vào hồ sơ của khách. */
+case 'member_fp_save': {
+  $u    = gVaiQuay();
+  $mid  = (int)inp('id', 0);
+  $ngon = (int)inp('finger', 0);
+  $fir  = (string)inp('fir', '');
+  if ($ngon < 0 || $ngon > 1) out(['ok' => false, 'error' => 'Mỗi khách lưu tối đa 2 ngón.'], 400);
+  if (!gFirHopLe($fir)) out(['ok' => false, 'error' => 'Mẫu vân tay không đọc được — lấy lại.'], 400);
+  $st = db()->prepare('SELECT 1 FROM members WHERE id = ?');
+  $st->execute([$mid]);
+  if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Không tìm thấy hội viên này.'], 404);
+  $st = db()->prepare('SELECT 1 FROM member_fps WHERE member_id = ? AND finger = ?');
+  $st->execute([$mid, $ngon]);
+  $da = (bool)$st->fetchColumn();
+  if ($da && !gLaQuanLy($u))
+    out(['ok' => false, 'code' => 'locked', 'error' => 'Ngón này đã có mẫu — nhờ chủ / quản lý lấy lại.'], 403);
+  db()->prepare("INSERT OR REPLACE INTO member_fps (member_id, finger, fir, source, employee_id, created_at) VALUES (?,?,?,'app',?,?)")
+      ->execute([$mid, $ngon, $fir, (int)$u['id'], time()]);
+  db()->prepare("UPDATE members SET no_fp = 0 WHERE id = ?")->execute([$mid]);
+  shAudit((int)$u['id'], 'member_fp_save', ($da ? 'lấy lại' : 'thêm') . " vân tay #$mid ngón $ngon");
+  out(['ok' => true, 'fps' => gVanTay($mid), 'version' => gFpVersion()]);
+}
+
+/* Khách vừa quét vân tay ở quầy: ghi lượt vào (quét lại trong 30 phút chỉ
+   tính một lượt) và trả về đủ thứ để lễ tân nhìn: ảnh, hạn, nợ, quá hạn. */
+case 'fp_hit': {
+  $u   = gVaiQuay();
+  $mid = (int)inp('member_id', 0);
+  $st  = db()->prepare('SELECT * FROM members WHERE id = ?');
+  $st->execute([$mid]);
+  $m = $st->fetch();
+  if (!$m) out(['ok' => false, 'error' => 'Không tìm thấy hội viên này.'], 404);
+  $st = db()->prepare('SELECT at FROM checkins WHERE member_id = ? AND at > ? ORDER BY at DESC LIMIT 1');
+  $st->execute([$mid, time() - 1800]);
+  $cu = $st->fetchColumn();
+  if ($cu === false && (string)inp('via', 'fp') !== 'thu')
+    db()->prepare('INSERT INTO checkins (member_id, day, at, via, employee_id) VALUES (?,?,?,?,?)')
+        ->execute([$mid, shToday(), time(), 'fp', (int)$u['id']]);
+  $st = db()->prepare('SELECT photo FROM member_photos WHERE member_id = ?');
+  $st->execute([$mid]);
+  $anh = (string)($st->fetchColumn() ?: '');
+  $st = db()->prepare('SELECT COUNT(*) FROM checkins WHERE day = ?');
+  $st->execute([shToday()]);
+  out(['ok' => true, 'member' => gMemberRow($m), 'photo' => $anh, 'again' => $cu !== false,
+       'today' => (int)$st->fetchColumn(), 'at' => time()]);
+}
+
+/* Số lượt vào hôm nay + vài lượt gần nhất (màn Quầy). */
+case 'checkins_today': {
+  gVaiQuay();
+  $st = db()->prepare('SELECT c.member_id, c.at, m.name, m.end_date FROM checkins c JOIN members m ON m.id = c.member_id
+                        WHERE c.day = ? ORDER BY c.at DESC');
+  $st->execute([shToday()]);
+  $ds = $st->fetchAll();
+  out(['ok' => true, 'count' => count($ds), 'today' => shToday(),
+       'rows' => array_map(function ($r) { return ['member_id' => (int)$r['member_id'], 'at' => (int)$r['at'],
+                                                    'name' => $r['name'], 'end_date' => $r['end_date']]; }, array_slice($ds, 0, 12))]);
 }
 
 /* Xoá mẫu vân tay (lấy lại ở quầy sau) — chỉ chủ / quản lý. */
