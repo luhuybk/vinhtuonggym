@@ -983,3 +983,19 @@ details.quayout{margin-top:6px;padding:12px 14px}
   border:1px solid var(--line);background:var(--bg2);color:var(--tx2);box-shadow:var(--shadow);cursor:pointer}
 #vtChip.ok{color:var(--ok)} #vtChip.bad{color:var(--bad);border-color:var(--bad)}
 @media (max-width:760px){ #vtChip{bottom:76px} }
+
+/* Khung trạng thái vân tay (đầu tab Hội viên / Quầy) */
+.vtkhung{border:1px solid var(--line);border-radius:var(--r);background:var(--bg2);padding:10px 12px;margin:0 0 12px}
+.vtkhung.ok{border-color:color-mix(in srgb, var(--ok) 55%, var(--line))}
+.vtkhung.warn{border-color:var(--warn)} .vtkhung.bad{border-color:var(--bad)}
+.vtdau{display:flex;align-items:center;gap:10px;font-size:14px}
+.vtden{width:12px;height:12px;border-radius:50%;flex:none;background:var(--bad)}
+.vtkhung.ok .vtden{background:var(--ok)} .vtkhung.warn .vtden{background:var(--warn)}
+.vtden.nhay{animation:vtnhay 1.2s ease-in-out infinite}
+@keyframes vtnhay{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb, currentColor 0%, transparent);opacity:1}50%{opacity:.35}}
+.vtgan{display:flex;flex-direction:column;gap:2px;margin-top:8px;border-top:1px solid var(--line);padding-top:6px}
+.vtdong{display:flex;gap:8px;align-items:baseline;text-align:left;background:none;border:0;padding:4px 2px;color:var(--tx);
+  font-size:13px;cursor:pointer;border-radius:6px;flex-wrap:wrap}
+.vtdong:hover:not([disabled]){background:var(--bg3)} .vtdong[disabled]{cursor:default;opacity:.8}
+.vtdong .vtto{font-size:12px;margin:0}
+.vtdong .vtto.khong{color:var(--warn)}

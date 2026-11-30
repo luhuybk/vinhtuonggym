@@ -23,6 +23,8 @@ const VanTay = {
   dung: 0,            /* > 0: tạm dừng quét (đang lấy vân tay) */
   dangQuet: null,     /* promise của lượt /quet đang chờ */
   cuoi: null,         /* lần khớp gần nhất (để màn Máy vân tay hiện) */
+  dangLam: '',        /* '' | 'cho' (đầu đọc đang chờ đặt tay) | 'tim' (đang tìm trong khách cũ) */
+  ganDay: [],         /* vài lượt quét gần nhất — hiện ở khung trạng thái, bấm mở lại hồ sơ */
 
   batTrenMayNay(){
     try{ return localStorage.getItem('shifthub.vantay') === '1'; }catch(e){ return false; }
@@ -97,9 +99,11 @@ const VanTay = {
         loiLienTiep = 0;
         this.veChip();
         if (this.dung > 0 || !this.tt.may){ await ngu(this.tt.may ? 400 : 5000); if (!this.tt.may) this.tt = null; continue; }
+        this.dangLam = 'cho'; this.veKhung();
         this.dangQuet = this.goi('/quet', '', 90000);
         let r = await this.dangQuet;
         if (r.code === 'tim_tiep'){
+          this.dangLam = 'tim'; this.veKhung();
           /* Không phải khách đang tập — tìm tiếp trong khách cũ (vài giây). */
           this.hop(`<div class="vtkq khong"><div class="vtto">🔎 Đang tìm trong khách cũ…</div>
             <div class="dim">Không phải khách còn hạn — giữ khách chờ vài giây.</div></div>`, 30000);
@@ -108,13 +112,14 @@ const VanTay = {
           if (!r.ok) this.dongHop();
         }
         this.dangQuet = null;
+        if (r.code !== 'cho') this.dangLam = '';
         /* Không chờ máy chủ ghi lượt: quét người kế tiếp ngay (giờ cao điểm). */
         if (r.ok) this.khop(r);
         else if (r.code === 'khong_khop') this.khongKhop(r);
         else if (r.code === 'khong_may'){ this.tt.may = false; this.veChip(); await ngu(5000); this.tt = null; }
         else if (r.code === 'loi') await ngu(1500);
       }catch(e){
-        this.dangQuet = null;
+        this.dangQuet = null; this.dangLam = '';
         this.tt = null; loiLienTiep++;
         this.veChip();
         await ngu(Math.min(15000, 3000 * loiLienTiep));
@@ -133,11 +138,14 @@ const VanTay = {
     catch(e){ return toast('Nhận ra khách #' + r.member_id + ' nhưng ' + e.message.toLowerCase(), 'bad'); }
     if (luot !== this._luotKhop) return;     /* đã có người quét sau — khung của người đó quan trọng hơn */
     this.cuoi.ten = d.member.name;
+    const h = hanCua(d.member);
+    this.themGanDay({id: d.member.id, ten: d.member.name, cls: h.cls, dai: h.ngan, again: d.again, no: d.member.debt});
     this.hienKhach(d, r);
   },
 
   khongKhop(r){
     this.cuoi = Object.assign({luc: Date.now(), ten: ''}, r);
+    this.themGanDay({id: 0, ten: 'Không nhận ra vân tay', cls: 'khong', dai: r.chat && r.chat < 50 ? 'ảnh mờ' : ''});
     tiengBip(false);
     this.hop(`<div class="vtkq khong">
       <div class="vtto">🖐 Không nhận ra vân tay</div>
@@ -166,6 +174,38 @@ const VanTay = {
         <button class="btn ${conHan ? '' : 'pri '}nho" data-vt="hoso" data-id="${m.id}">${conHan ? 'Mở hồ sơ' : 'Mở hồ sơ để gia hạn'}</button>
       </div>
     </div>`, conHan ? 12000 : 30000);
+  },
+
+  themGanDay(x){
+    this.ganDay.unshift(Object.assign({luc: Math.round(Date.now() / 1000)}, x));
+    this.ganDay = this.ganDay.slice(0, 5);
+    this.veKhung();
+  },
+
+  /* Khung trạng thái ở đầu tab Hội viên / Quầy: đầu đọc đang chờ đặt tay
+     (chấm xanh nhấp nháy), đang tìm, hay chương trình chưa chạy — và mấy
+     người vừa quét, bấm vào mở lại hồ sơ (lỡ tắt khung to cũng không sao). */
+  veKhung(){
+    const k = document.getElementById('vtKhung');
+    if (!k) return;
+    const tt = this.tt;
+    let mau = 'bad', den = '', chu;
+    if (!tt) chu = 'Chương trình vân tay chưa chạy — mở biểu tượng "May van tay quay" ngoài màn hình máy tính';
+    else if (!tt.may) chu = 'Không thấy đầu đọc vân tay — kiểm tra dây USB';
+    else if (this.dung > 0){ mau = 'warn'; chu = 'Đang lấy vân tay cho khách — làm theo cửa sổ hướng dẫn'; }
+    else if (!tt.mau){ mau = 'warn'; chu = 'Đang tải mẫu vân tay…'; }
+    else if (this.dangLam === 'tim'){ mau = 'warn'; den = 'nhay'; chu = 'Đang tìm trong khách cũ…'; }
+    else if (this.dangLam === 'cho'){ mau = 'ok'; den = 'nhay'; chu = 'Sẵn sàng — mời khách đặt tay lên đầu đọc'; }
+    else { mau = 'ok'; chu = 'Đang xử lý…'; }
+    const html = `<div class="vtdau"><span class="vtden ${den}"></span><b class="grow">${chu}</b>
+        ${tt && tt.mau ? `<span class="dim">${tt.mau.toLocaleString('vi-VN')} mẫu</span>` : ''}</div>
+      ${this.ganDay.length ? `<div class="vtgan">${this.ganDay.map(x => `<button class="vtdong" data-vtid="${x.id}"${x.id ? '' : ' disabled'}>
+          <span class="dim">${gioPhut(x.luc)}</span> <b>${esc(x.ten)}</b>
+          ${x.dai ? `<span class="vtto ${x.cls}">${esc(x.dai)}</span>` : ''}${x.no ? ' <span class="badge warn">nợ</span>' : ''}${x.again ? ' <span class="dim">· quét lại</span>' : ''}
+        </button>`).join('')}</div>` : ''}`;
+    /* Chỉ vẽ lại khi có gì đổi — vẽ lại liên tục thì bấm vào một dòng hay bị hụt. */
+    if (k.className !== 'vtkhung ' + mau) k.className = 'vtkhung ' + mau;
+    if (k._html !== html){ k.innerHTML = html; k._html = html; }
   },
 
   hop(html, ms){
@@ -207,6 +247,7 @@ const VanTay = {
       : !tt.may ? '🖐 Không thấy đầu đọc — kiểm tra dây USB'
       : `🖐 ${(tt.mau || 0).toLocaleString('vi-VN')} mẫu${this.dung ? ' · đang lấy vân tay' : ''}`);
     if (App.tab === 'vanTay' && !chu) App.veVanTay && App.veVanTay();
+    this.veKhung();
   },
 
   /* Lấy vân tay mới cho khách: dừng vòng quét, chờ lượt /quet đang dở xong,
@@ -270,6 +311,17 @@ function tiengBip(tot){
     o.start(); o.stop(a.currentTime + (tot ? 0.2 : 0.5));
   }catch(e){}
 }
+
+/* Màn vẽ lại (đổi tab, tìm kiếm…) thì khung trạng thái mới trống — vẽ lại ngay. */
+new MutationObserver(() => { const k = document.getElementById('vtKhung'); if (k && !k.firstChild) VanTay.veKhung(); })
+  .observe(document.body, {childList: true, subtree: true});
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-vtid]');
+  if (!b || !Number(b.dataset.vtid)) return;
+  VanTay.dongHop();
+  App.memId = Number(b.dataset.vtid); App.msSua = 0;
+  App.go('member');
+});
 
 /* Trình duyệt chỉ cho phát tiếng sau khi người dùng bấm vào trang một lần. */
 document.addEventListener('click', () => {

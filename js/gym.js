@@ -312,6 +312,7 @@ members(d, q, loc, kieu){
       ${API.isManager() ? '<button class="btn ghost nho" data-act="tab" data-id="memImport">Nhập từ Excel</button>' : ''}
       <button class="btn pri nho" data-act="memNew">+ Thêm</button>
     </div>
+    ${VanTay.duocDung() ? '<div id="vtKhung"></div>' : ''}
     <div class="seg dau" style="margin-bottom:12px">
       <button data-act="memMode" data-m="" class="${kieu ? '' : 'on'}">Tất cả hội viên</button>
       <button data-act="memMode" data-m="luuy" class="${luuY ? 'on warn' : ''}">⚠ Khách lưu ý${c.luuy ? ` <i>${c.luuy}</i>` : ''}</button>
@@ -985,6 +986,7 @@ pos(d, products, cat){
       ${nhan ? '' : '<button class="btn nho" data-act="gcMo" data-m="open">Nhận ca</button>'}
       <button class="btn ${nhan ? 'pri ' : ''}nho" data-act="gcMo" data-m="close">Chốt ca</button>
     </div>
+    ${VanTay.duocDung() ? '<div id="vtKhung"></div>' : ''}
 
     ${d.test_until ? `<div class="card canh qtthe row" style="gap:10px"><span class="grow">🧪 <b>Đang chế độ thử</b> tới ${gioPhut(d.test_until)} —
         không chặn giờ ca, chấm công không cần ở quán.</span>
