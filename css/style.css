@@ -952,3 +952,15 @@ details.quayout{margin-top:6px;padding:12px 14px}
 .maybox{margin-top:14px}
 .maydong{gap:10px}
 .mayla{color:var(--bad);font-weight:700}
+
+/* Ảnh chân dung + vân tay trong hồ sơ hội viên */
+.anhvt{padding:12px}
+.anhvt-dau{display:flex;gap:14px;align-items:flex-start}
+.anhkh{width:96px;height:96px;flex:none;border-radius:12px;object-fit:cover;background:var(--bg3);
+  border:1px solid var(--line)}
+.anhkh.trong{display:flex;align-items:center;justify-content:center;font-size:38px;opacity:.5}
+.nutanh{gap:8px;margin-top:8px;flex-wrap:wrap}
+.anhvt .xoa.nho{font-size:15px;padding:0 3px}
+.anhcam{display:block;width:100%;max-width:360px;aspect-ratio:1/1;object-fit:cover;border-radius:12px;
+  margin:12px 0 8px;background:#000;transform:scaleX(-1)}
+@media (max-width:420px){ .anhkh{width:80px;height:80px} }

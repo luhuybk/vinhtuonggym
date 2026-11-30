@@ -538,3 +538,28 @@ CREATE TABLE IF NOT EXISTS payroll_published (
   seen_at      INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (employee_id, month)
 );
+
+/* Ảnh chân dung khách (lễ tân nhìn khi khách quét vân tay). Một ảnh mỗi
+   người, đã thu nhỏ ~480px ở máy (~30KB). Tách bảng riêng để tìm / liệt kê
+   hội viên không phải kéo theo ảnh. source: pigym | app. */
+CREATE TABLE IF NOT EXISTS member_photos (
+  member_id   INTEGER PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
+  photo       TEXT    NOT NULL,
+  source      TEXT    NOT NULL DEFAULT 'app',
+  employee_id INTEGER,
+  created_at  INTEGER NOT NULL
+);
+
+/* Mẫu vân tay SecuGen (SecuBSP, dạng chữ "FIR" — chính là cái piGym lưu).
+   Mẫu là con số đã mã hoá của SecuGen, không dựng lại được ảnh ngón tay.
+   finger: 0 = ngón thứ nhất (mẫu từ piGym), 1 = ngón thứ hai. */
+CREATE TABLE IF NOT EXISTS member_fps (
+  id          INTEGER PRIMARY KEY,
+  member_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  finger      INTEGER NOT NULL DEFAULT 0,
+  fir         TEXT    NOT NULL,
+  source      TEXT    NOT NULL DEFAULT 'app',       -- pigym | app
+  employee_id INTEGER,
+  created_at  INTEGER NOT NULL,
+  UNIQUE (member_id, finger)
+);

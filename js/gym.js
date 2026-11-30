@@ -96,6 +96,16 @@ function thuNhoAnh(nguon, rong, cao){
   return c.toDataURL('image/jpeg', 0.8);
 }
 
+/* Ảnh chân dung: cắt vuông phần giữa (webcam quầy khổ ngang, mặt ở giữa),
+   thu về 320px — ~20KB, đủ rõ để lễ tân nhận mặt. */
+function anhVuong(nguon, rong, cao){
+  const m = Math.min(rong, cao), n = Math.min(320, m);
+  const c = document.createElement('canvas');
+  c.width = c.height = n;
+  c.getContext('2d').drawImage(nguon, (rong - m) / 2, (cao - m) / 2, m, m, 0, 0, n, n);
+  return c.toDataURL('image/jpeg', 0.75);
+}
+
 /* Ca đang giao: lúc NHẬN ca thì chọn ca có giờ BẮT ĐẦU gần bây giờ nhất,
    lúc CHỐT ca thì ca có giờ KẾT THÚC gần nhất. Không lấy "ca đang diễn ra"
    — người ta chốt ca sáng lúc 14h05, khi ca chiều đã bắt đầu rồi. */
@@ -414,6 +424,8 @@ member(d, suaId){
       </div>
       <button class="btn ghost nho" data-act="memEdit">Sửa</button>
     </div>
+
+    ${Views.anhVt(d)}
 
     <div class="hai" style="margin-bottom:12px">
       <button class="btn pri" data-act="memRenew">${m.left != null && m.left > 0 ? 'Gia hạn gói' : 'Đăng ký gói'}</button>
@@ -742,6 +754,32 @@ addon(m, packs, dv){
   </div>`;
 },
 
+/* Ảnh chân dung + mẫu vân tay trong hồ sơ. Chưa có ảnh thì ai cũng chụp
+   được; có rồi thì chỉ chủ / quản lý đổi (máy chủ cũng chặn). */
+anhVt(d){
+  const ql = d.can_manage, fp = d.fps || [], coAnh = !!d.photo;
+  const nguon = s => s === 'pigym' ? 'từ piGym' : 'lấy ở quầy';
+  return `<div class="card anhvt">
+    <div class="anhvt-dau">
+      ${coAnh ? `<img class="anhkh" src="${esc(d.photo)}" alt="Ảnh khách">` : '<div class="anhkh trong">🙂</div>'}
+      <div class="grow">
+        <div><b>🖐 Vân tay:</b> ${fp.length ? fp.map(f => `ngón ${f.finger + 1} <span class="dim">(${nguon(f.source)})</span>${ql
+            ? ` <button class="xoa nho" data-act="fpDel" data-f="${f.finger}" title="Xoá mẫu vân tay này">×</button>` : ''}`).join(' · ')
+          : '<span class="dim">chưa có</span>'}</div>
+        <div style="margin-top:4px"><b>📷 Ảnh:</b> ${coAnh
+          ? `<span class="dim">${nguon(d.photo_src)}${d.photo_src === 'app' && d.photo_at ? ' · ' + ngayGio(d.photo_at) : ''}</span>`
+          : '<span class="dim">chưa có</span>'}</div>
+        ${!coAnh || ql ? `<div class="row nutanh">
+            <button class="btn ghost nho" data-act="anhMo">📷 ${coAnh ? 'Chụp lại' : 'Chụp ảnh'}</button>
+            <label class="btn ghost nho">🖼 Chọn ảnh<input type="file" id="anhFile" accept="image/*" hidden></label>
+            ${coAnh ? '<button class="btn ghost nho" data-act="anhXoa" style="color:var(--bad)">Xoá ảnh</button>' : ''}
+          </div>` : '<div class="dim" style="margin-top:4px">Đổi ảnh: nhờ chủ / quản lý</div>'}
+      </div>
+    </div>
+    <div id="anhCam"></div>
+  </div>`;
+},
+
 /* ---------------- nhập danh sách cũ ---------------- */
 memImport(kq, pg){
   const tt = r => r.error ? `<span class="badge${r.exists ? '' : ' bad'}">${esc(r.error)}</span>`
@@ -777,10 +815,13 @@ pigym(pg){
   return `<div class="card pgcard">
     <b>Chuyển từ phần mềm piGym</b>
     <p class="dim" style="margin:4px 0 10px">Chọn file <b>pigym-nhap.json</b> (dựng từ báo cáo khách hàng + khách hàng – dịch vụ của piGym).
-      Mỗi khách vào kèm cả lịch sử gói; mã khách piGym thành mã vân tay. Nhập lại lần hai không bị trùng.</p>
+      Mỗi khách vào kèm cả lịch sử gói; mã khách piGym thành mã vân tay. Nhập lại lần hai không bị trùng.<br>
+      Hoặc file <b>pigym-vantay-anh.json</b>: mẫu vân tay + ảnh chân dung của khách, ghép theo mã piGym.
+      Khách đã có vân tay / ảnh trên app thì giữ nguyên, không đè.</p>
     ${pg.busy ? `<p><b>${esc(pg.busy)}</b></p>` : `<label class="btn ghost">📂 Chọn file piGym<input type="file" id="pgFile" accept=".json,application/json" hidden></label>`}
     ${pg.err ? `<p class="bad" style="margin-top:8px">${esc(pg.err)}</p>` : ''}
     ${Views.pigymCat(pg.cat)}
+    ${Views.pigymVt(pg)}
     ${k ? `<div style="margin-top:12px">
         <b>Khách — ${k.saved ? (pg.err ? 'nhập dở, đã vào' : 'đã nhập xong') : 'sẽ nhập'}: ${k.add} khách mới · ${k.merge} gộp vào khách đã có · ${k.skip} bỏ qua (đã nhập rồi)</b>
         <div class="dim">${k.ms} lượt gói · ${k.active} khách còn hạn${k.saved ? '' : ` · file làm ngày ${ngayDep(pg.made || '')}`}</div>
@@ -800,6 +841,23 @@ pigym(pg){
         .filter(Boolean);
       return viec.length ? `<button class="btn pri" data-act="pgSave" style="margin-top:12px">Nhập ${viec.join(' + ')}</button>` : '';
     })()}
+  </div>`;
+},
+
+/* Vân tay + ảnh từ piGym: kết quả xem trước / đã nhập. */
+pigymVt(pg){
+  const v = pg.vtKq;
+  if (!v) return '';
+  const xong = v.saved;
+  return `<div style="margin-top:12px">
+    <b>Vân tay — ${xong ? (pg.err ? 'nhập dở, đã vào' : 'đã nhập') : 'sẽ nhập'}: ${v.fp_add} khách</b>
+    <div class="dim">${v.fp_have} khách đã có vân tay (giữ nguyên) · ${v.fp_none} mẫu không tìm thấy khách${v.fp_bad ? ` · ${v.fp_bad} mẫu hỏng` : ''}</div>
+    <b style="display:block;margin-top:8px">Ảnh chân dung — ${xong ? (pg.err ? 'nhập dở, đã vào' : 'đã nhập') : 'sẽ nhập'}: ${v.ph_add} khách</b>
+    <div class="dim">${v.ph_have} khách đã có ảnh (giữ nguyên) · ${v.ph_none} ảnh không tìm thấy khách${v.ph_bad ? ` · ${v.ph_bad} ảnh hỏng` : ''}</div>
+    ${v.none.length ? `<div class="dim" style="margin-top:4px">Mã piGym chưa có trên app (ví dụ): ${v.none.slice(0, 15).join(', ')}
+      — nhập file pigym-nhap.json mới, hoặc gõ mã vân tay vào hồ sơ khách rồi nhập lại file này.</div>` : ''}
+    ${!xong && v.fp_add + v.ph_add ? `<button class="btn pri" data-act="pgVtSave" style="margin-top:12px">
+      Nhập ${v.fp_add} vân tay + ${v.ph_add} ảnh</button>` : ''}
   </div>`;
 },
 
@@ -1934,6 +1992,15 @@ Object.assign(App, {
   },
 
   wireMember(){
+    const af = document.getElementById('anhFile');
+    if (af) af.addEventListener('change', () => {
+      const file = af.files && af.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => { const a = anhVuong(img, img.naturalWidth, img.naturalHeight); URL.revokeObjectURL(img.src); this.luuAnh(a); };
+      img.onerror = () => toast('Không đọc được ảnh này', 'bad');
+      img.src = URL.createObjectURL(file);
+    });
     const hm = document.getElementById('noHm');
     if (hm) hm.addEventListener('change', async () => {
       const v = hm.value.trim() === '' ? 0 : doiTien(hm.value);
@@ -1991,6 +2058,35 @@ Object.assign(App, {
     this.rn.note  = document.getElementById('rnNote').value;
     const p = document.getElementById('rnPrice').value.trim();
     this.rn.price = p === '' ? null : doiTien(p);
+  },
+
+  /* Camera chụp ảnh chân dung trong hồ sơ (camera trước / webcam quầy). */
+  async moCamAnh(){
+    const box = document.getElementById('anhCam');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+      return toast('Máy này không mở được camera — bấm "Chọn ảnh"', 'warn');
+    this.tatCam();
+    try{
+      this._cam = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'user', width: {ideal: 1280}}, audio: false});
+    }catch(e){ return toast('Không mở được camera (chưa cho phép hoặc không có) — bấm "Chọn ảnh"', 'warn'); }
+    box.innerHTML = `<video id="anhVid" class="anhcam" autoplay playsinline muted></video>
+      <div class="row" style="gap:8px"><button class="btn ghost nho" data-act="anhThoi">Thôi</button>
+        <button class="btn pri grow" data-act="anhChup">📸 Chụp</button></div>`;
+    document.getElementById('anhVid').srcObject = this._cam;
+  },
+  chupAnh(){
+    const v = document.getElementById('anhVid');
+    if (!v || !v.videoWidth) return toast('Camera chưa lên hình, đợi chút', 'warn');
+    const a = anhVuong(v, v.videoWidth, v.videoHeight);
+    this.tatCam();
+    this.luuAnh(a);
+  },
+  async luuAnh(a){
+    try{
+      await API.call('member_photo_save', {id: this.memId, photo: a});
+      toast('Đã lưu ảnh', 'ok');
+    }catch(e){ toast(e.message, 'bad'); }
+    this.render();
   },
 
   /* Camera chụp thẻ HSSV (webcam máy quầy / camera điện thoại). */
@@ -2564,6 +2660,19 @@ Object.assign(App, {
         catch(e){ toast(e.message, 'bad'); }
       },
       memRenew: () => this.batDauGiaHan(this.data.mem.member),
+      anhMo:    () => this.moCamAnh(),
+      anhChup:  () => this.chupAnh(),
+      anhThoi:  () => { this.tatCam(); const b = document.getElementById('anhCam'); if (b) b.innerHTML = ''; },
+      anhXoa:   async () => {
+        if (!this.hoiLai(el, 'Xoá ảnh? Bấm lần nữa', 'Xoá ảnh')) return;
+        try{ await API.call('member_photo_del', {id: this.memId}); toast('Đã xoá ảnh', 'ok'); this.render(); }
+        catch(e){ toast(e.message, 'bad'); }
+      },
+      fpDel:    async () => {
+        if (!this.hoiLai(el, 'Xoá mẫu vân tay? Bấm lần nữa', '×')) return;
+        try{ await API.call('member_fp_del', {id: this.memId, finger: Number(el.dataset.f)}); toast('Đã xoá mẫu vân tay', 'ok'); this.render(); }
+        catch(e){ toast(e.message, 'bad'); }
+      },
       memAddon: async () => {
         if (!await this.daNhanCa()) return;
         await this.layGoi();
@@ -2736,6 +2845,7 @@ Object.assign(App, {
       impPreview: () => this.nhapDs(true),
       impSave:    () => this.nhapDs(false),
       pgSave:     () => this.chayPigym(false),
+      pgVtSave:   () => this.chayVanTay(false),
 
       /* bảng đếm tiền nhanh */
       dnCong: () => {
@@ -2979,6 +3089,10 @@ Object.assign(App, {
       if (!file) return;
       let d;
       try{ d = JSON.parse(await file.text()); }catch(e){ d = null; }
+      if (d && d.src === 'pigym-vt' && Array.isArray(d.fps)){
+        this.pg = {vt: {fps: d.fps, photos: d.photos || []}, made: d.made};
+        return this.chayVanTay(true);
+      }
       if (!d || d.src !== 'pigym' || !Array.isArray(d.members)){
         this.pg = {err: 'File này không phải file nhập piGym.'};
         return this.render();
@@ -3012,6 +3126,34 @@ Object.assign(App, {
     }catch(e){ pg.err = e.message + (xem ? '' : ' — chọn lại file để nhập tiếp, phần đã vào sẽ tự bỏ qua.'); }
     pg.busy = ''; pg.kq = kq;
     if (!xem && !pg.err) toast(`Đã nhập ${kq.add + kq.merge} khách từ piGym`, 'ok');
+    this.render();
+  },
+
+  /* Vân tay gửi 1000 mẫu / lần, ảnh 60 tấm / lần (~1,5MB). Xem trước chỉ
+     gửi mã ảnh. Đứt giữa chừng thì chọn lại file — phần đã vào tự bỏ qua. */
+  async chayVanTay(xem){
+    const pg = this.pg, vt = pg.vt;
+    const kq = {fp_add: 0, fp_have: 0, fp_none: 0, fp_bad: 0, ph_add: 0, ph_have: 0, ph_none: 0, ph_bad: 0, none: [], saved: !xem};
+    const cong = r => {
+      for (const k of Object.keys(kq)) if (typeof kq[k] === 'number') kq[k] += r[k] || 0;
+      if (kq.none.length < 30) kq.none.push(...r.none);
+    };
+    try{
+      for (let i = 0; i < vt.fps.length; i += 1000){
+        pg.busy = `${xem ? 'Đang đọc thử' : 'Đang nhập'} vân tay… ${Math.min(i + 1000, vt.fps.length)}/${vt.fps.length}`;
+        pg.vtKq = null; this.render();
+        cong(await API.call('pigym_vantay', {fps: vt.fps.slice(i, i + 1000), preview: xem}));
+      }
+      if (xem) cong(await API.call('pigym_vantay', {photos: vt.photos.map(r => [r[0], '']), preview: true}));
+      else for (let i = 0; i < vt.photos.length; i += 60){
+        pg.busy = `Đang nhập ảnh… ${Math.min(i + 60, vt.photos.length)}/${vt.photos.length}`;
+        pg.vtKq = null; this.render();
+        cong(await API.call('pigym_vantay', {photos: vt.photos.slice(i, i + 60), preview: false}));
+      }
+      pg.err = '';
+    }catch(e){ pg.err = e.message + (xem ? '' : ' — chọn lại file để nhập tiếp, phần đã vào sẽ tự bỏ qua.'); }
+    pg.busy = ''; pg.vtKq = kq;
+    if (!xem && !pg.err) toast(`Đã nhập ${kq.fp_add} vân tay + ${kq.ph_add} ảnh`, 'ok');
     this.render();
   },
 

@@ -95,6 +95,25 @@ function gAnSo(string $p): string {
   return substr($p, 0, 2) . str_repeat('•', $n - 6) . substr($p, -4);
 }
 
+/* ----- ảnh chân dung + vân tay ----- */
+
+/* Ảnh gửi lên phải là data URL JPEG/PNG/WEBP đã thu nhỏ ở máy (~30KB). */
+function gAnhHopLe(string $a): bool {
+  return strlen($a) <= 600000 && (bool)preg_match('#^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$#', $a);
+}
+/* Mẫu vân tay SecuBSP dạng chữ: base64 của SecuGen, có dấu * thay padding. */
+function gFirHopLe(string $f): bool {
+  return strlen($f) >= 100 && strlen($f) <= 12000 && (bool)preg_match('#^[A-Za-z0-9+/*=]+$#', $f);
+}
+function gVanTay(int $mid): array {
+  $st = db()->prepare('SELECT f.finger, f.source, f.created_at, e.name who FROM member_fps f
+                         LEFT JOIN employees e ON e.id = f.employee_id WHERE f.member_id = ? ORDER BY f.finger');
+  $st->execute([$mid]);
+  return array_map(function ($r) {
+    return ['finger' => (int)$r['finger'], 'source' => $r['source'], 'at' => (int)$r['created_at'], 'who' => $r['who']];
+  }, $st->fetchAll());
+}
+
 /* ----- đợt 4: tập quá hạn, công nợ, thẻ HSSV ----- */
 
 function gSoQuaHan(): int { return max(1, (int)shSetting('gym_overdue_max', '3')); }
@@ -810,7 +829,12 @@ case 'member_get': {
     $st->execute([$id]);
     $the = array_map(function ($r) { $r['id'] = (int)$r['id']; $r['created_at'] = (int)$r['created_at']; return $r; }, $st->fetchAll());
   }
+  $st = db()->prepare('SELECT photo, source, created_at FROM member_photos WHERE member_id = ?');
+  $st->execute([$id]);
+  $anh = $st->fetch() ?: null;
   out(['ok' => true, 'member' => gMemberRow($m), 'history' => $ds, 'debt_rows' => $no, 'cards' => $the,
+       'photo' => $anh ? $anh['photo'] : '', 'photo_src' => $anh ? $anh['source'] : '',
+       'photo_at' => $anh ? (int)$anh['created_at'] : 0, 'fps' => gVanTay($id),
        'created_at' => (int)$m['created_at'], 'today' => shToday(), 'can_manage' => gLaQuanLy($u)]);
 }
 
@@ -1182,6 +1206,107 @@ case 'pigym_import': {
     shAudit((int)$u['id'], 'pigym_import', "thêm {$kq['add']}, gộp {$kq['merge']}, bỏ {$kq['skip']}, {$kq['ms']} lượt gói");
   }
   out(['ok' => true, 'saved' => !$xem] + $kq);
+}
+
+/* Vân tay + ảnh chân dung từ piGym: file dựng từ CSDL của piGym (bảng
+   FingerPrints) và thư mục ảnh Upload (ảnh đặt tên theo mã khách). Ghép vào
+   hội viên bằng mã piGym (pg_id); khách lễ tân tạo tay mà đã gõ mã vân tay
+   (fp_code) thì ghép theo mã đó. Khách đã có vân tay / ảnh trên app thì
+   KHÔNG đè — mẫu lấy ở quầy mới hơn mẫu của piGym.
+   Gửi từng phần: vân tay ~1000 khách / lần, ảnh ~60 tấm / lần. Xem trước
+   thì máy chỉ gửi mã ảnh (không gửi ảnh) cho nhẹ. */
+case 'pigym_vantay': {
+  $u   = shRequireManager();
+  $xem = (bool)inp('preview', true);
+  $fps = inp('fps', []);
+  $phs = inp('photos', []);
+  if (!is_array($fps) || !is_array($phs) || count($fps) > 1500 || count($phs) > ($xem ? 6000 : 120))
+    out(['ok' => false, 'error' => 'Gửi mỗi lần tối đa 1500 vân tay, 120 ảnh.'], 400);
+
+  $timMa = db()->prepare('SELECT id FROM members WHERE pg_id = ?');
+  $timFp = db()->prepare("SELECT id FROM members WHERE pg_id = 0 AND fp_code = ?");
+  $ai = function (int $ma) use ($timMa, $timFp): int {
+    $timMa->execute([$ma]);
+    $id = (int)$timMa->fetchColumn();
+    if ($id) return $id;
+    $timFp->execute([(string)$ma]);
+    $ds = $timFp->fetchAll();
+    return count($ds) === 1 ? (int)$ds[0]['id'] : 0;
+  };
+  $coFp  = db()->prepare('SELECT 1 FROM member_fps WHERE member_id = ? AND finger = 0');
+  $coAnh = db()->prepare('SELECT 1 FROM member_photos WHERE member_id = ?');
+  $themFp  = db()->prepare("INSERT INTO member_fps (member_id, finger, fir, source, employee_id, created_at) VALUES (?,0,?,'pigym',?,?)");
+  $themAnh = db()->prepare("INSERT INTO member_photos (member_id, photo, source, employee_id, created_at) VALUES (?,?,'pigym',?,?)");
+
+  $kq = ['fp_add' => 0, 'fp_have' => 0, 'fp_none' => 0, 'fp_bad' => 0,
+         'ph_add' => 0, 'ph_have' => 0, 'ph_none' => 0, 'ph_bad' => 0, 'none' => []];
+  if (!$xem) db()->beginTransaction();
+  foreach ($fps as $r) {
+    $ma = (int)($r[0] ?? 0); $fir = (string)($r[1] ?? '');
+    if ($ma <= 0 || !gFirHopLe($fir)) { $kq['fp_bad']++; continue; }
+    $mid = $ai($ma);
+    if (!$mid) { $kq['fp_none']++; if (count($kq['none']) < 30) $kq['none'][] = $ma; continue; }
+    $coFp->execute([$mid]);
+    if ($coFp->fetchColumn()) { $kq['fp_have']++; continue; }
+    $kq['fp_add']++;
+    if (!$xem) $themFp->execute([$mid, $fir, (int)$u['id'], time()]);
+  }
+  foreach ($phs as $r) {
+    $ma = (int)($r[0] ?? 0); $a = (string)($r[1] ?? '');
+    if ($ma <= 0 || (!$xem && !gAnhHopLe($a))) { $kq['ph_bad']++; continue; }
+    $mid = $ai($ma);
+    if (!$mid) { $kq['ph_none']++; continue; }
+    $coAnh->execute([$mid]);
+    if ($coAnh->fetchColumn()) { $kq['ph_have']++; continue; }
+    $kq['ph_add']++;
+    if (!$xem) $themAnh->execute([$mid, $a, (int)$u['id'], time()]);
+  }
+  if (!$xem) {
+    db()->commit();
+    if ($kq['fp_add'] + $kq['ph_add'])
+      shAudit((int)$u['id'], 'pigym_vantay', "vân tay +{$kq['fp_add']}, ảnh +{$kq['ph_add']}");
+  }
+  out(['ok' => true, 'saved' => !$xem] + $kq);
+}
+
+/* Ảnh chân dung chụp ở quầy. Khách chưa có ảnh thì ai cũng thêm được; đã
+   có thì chỉ chủ / quản lý đổi — ảnh là thứ để nhận mặt, đổi được ảnh là
+   cho người khác tập ké bằng vân tay / hồ sơ của khách. */
+case 'member_photo_save': {
+  $u   = shRequireUser();
+  $mid = (int)inp('id', 0);
+  $a   = (string)inp('photo', '');
+  if (!gAnhHopLe($a)) out(['ok' => false, 'error' => 'Ảnh không đọc được — chụp lại.'], 400);
+  $st = db()->prepare('SELECT 1 FROM members WHERE id = ?');
+  $st->execute([$mid]);
+  if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Không tìm thấy hội viên này.'], 404);
+  $st = db()->prepare('SELECT 1 FROM member_photos WHERE member_id = ?');
+  $st->execute([$mid]);
+  $da = (bool)$st->fetchColumn();
+  if ($da && !gLaQuanLy($u))
+    out(['ok' => false, 'code' => 'locked', 'error' => 'Khách đã có ảnh — nhờ chủ / quản lý đổi ảnh.'], 403);
+  db()->prepare("INSERT OR REPLACE INTO member_photos (member_id, photo, source, employee_id, created_at) VALUES (?,?,'app',?,?)")
+      ->execute([$mid, $a, (int)$u['id'], time()]);
+  shAudit((int)$u['id'], 'member_photo', ($da ? 'đổi' : 'thêm') . " ảnh #$mid");
+  out(['ok' => true]);
+}
+
+case 'member_photo_del': {
+  $u   = shRequireManager();
+  $mid = (int)inp('id', 0);
+  db()->prepare('DELETE FROM member_photos WHERE member_id = ?')->execute([$mid]);
+  shAudit((int)$u['id'], 'member_photo_del', "#$mid");
+  out(['ok' => true]);
+}
+
+/* Xoá mẫu vân tay (lấy lại ở quầy sau) — chỉ chủ / quản lý. */
+case 'member_fp_del': {
+  $u   = shRequireManager();
+  $mid = (int)inp('id', 0);
+  $ngon = (int)inp('finger', 0);
+  db()->prepare('DELETE FROM member_fps WHERE member_id = ? AND finger = ?')->execute([$mid, $ngon]);
+  shAudit((int)$u['id'], 'member_fp_del', "#$mid ngón $ngon");
+  out(['ok' => true, 'fps' => gVanTay($mid)]);
 }
 
 /* Gói tập + hàng hoá từ piGym, đi cùng file nhập khách. Chạy đúng MỘT lần
