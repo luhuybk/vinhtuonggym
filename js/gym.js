@@ -121,6 +121,10 @@ function caGanNhat(shifts, moc){
   return chon ? chon.id : 0;
 }
 
+/* Nút nhỏ "đổi sang CK / TM" cho gói vừa bán bấm nhầm cách trả. */
+const nutDoiPt = (duoc, id, pt) => duoc
+  ? `<button class="lienket doipt" data-act="msPt" data-id="${id}" data-m="${pt === 'cash' ? 'transfer' : 'cash'}">⇄ đổi sang ${pt === 'cash' ? 'chuyển khoản' : 'tiền mặt'}</button>` : '';
+
 const lechTien = (n, gon) => n === 0 ? `<span class="badge on">${gon ? 'khớp' : 'Khớp ✓'}</span>`
   : n < 0 ? `<span class="badge bad">${gon ? 'thiếu ' + tienK(-n) : 'Thiếu ' + dong(-n)}</span>`
   : `<span class="badge warn">${gon ? 'dư ' + tienK(n) : 'Dư ' + dong(n)}</span>`;
@@ -417,7 +421,8 @@ member(d, suaId){
         <b>${t.ten}</b>
         <div class="dim">${t.ngay}${r.note ? ' · ' + esc(r.note) : ''}</div>
         <div class="dim">${r.method === 'import' ? 'nhập từ danh sách cũ'
-           : `${r.price ? dong(r.price) + ' · ' + PT[r.method] : 'miễn phí'} · ${esc(r.who || '')} · ${ngayGio(r.at)}`}</div>
+           : `${r.price ? dong(r.price) + ' · ' + PT[r.method] : 'miễn phí'} · ${esc(r.who || '')} · ${ngayGio(r.at)}`}
+          ${nutDoiPt(r.price && (r.method === 'cash' || r.method === 'transfer') && (!r.closed || ql), r.id, r.method)}</div>
         ${r.can_end_hold ? `<button class="btn nho" data-act="holdEnd" data-id="${r.id}" style="margin-top:8px">
             Khách đi tập lại hôm nay</button>` : ''}
       </div>
@@ -836,7 +841,7 @@ vanTay(){
         : !tt.may ? `<b style="color:var(--bad)">Chương trình đang chạy nhưng không thấy đầu đọc</b>
           <p class="dim" style="margin:4px 0 0">Kiểm tra dây USB đầu đọc, và tắt piGym (hai phần mềm không dùng chung đầu đọc cùng lúc được).</p>`
         : `<b style="color:var(--ok)">✓ Sẵn sàng — khách đặt tay là nhận</b>
-          <div class="dim" style="margin-top:4px">${(tt.mau || 0).toLocaleString('vi-VN')} mẫu vân tay${tt.active ? ` · ${tt.active} mẫu khách còn hạn (so trước)` : ''} · chương trình bản ${esc(tt.ban || '')}</div>`}
+          <div class="dim" style="margin-top:4px">${(tt.mau || 0).toLocaleString('vi-VN')} mẫu vân tay${tt.active ? ` · so trước ${tt.active} mẫu khách còn hạn${tt.uu2 > tt.active ? `, rồi ${tt.uu2 - tt.active} mẫu hết hạn trong 3 tháng, cuối cùng khách cũ` : ''}` : ''} · chương trình bản ${esc(tt.ban || '')}</div>`}
     </div>
     ${c ? `<div class="card"><b>Lần quét gần nhất</b> <span class="dim">· ${gioPhut(Math.round(c.luc / 1000))}</span>
       <div class="dim" style="margin-top:4px">${c.ok ? `Khớp: ${esc(c.ten || '#' + c.member_id)} · so ${c.ms_so} ms (mẫu thứ ${c.vi_tri + 1})`
@@ -1148,6 +1153,7 @@ dsKet(items, xoaDuoc, pg){
       <div class="grow">
         <b>${esc(r.what)}</b>
         <div class="dim">${gioPhut(r.at)} · ${esc(r.who || '')}${r.type === 'sale' || r.type === 'member' || r.type === 'debtpay' ? ' · ' + PT[r.method] : ''}
+          ${nutDoiPt(xoaDuoc && r.type === 'member' && r.amount > 0 && (r.method === 'cash' || r.method === 'transfer'), r.id, r.method)}
           ${pg && r.type === 'member' && !r.pg_ok ? '<span class="badge warn">chưa thấy trên piGym</span>' : ''}</div>
       </div>
       ${tien(r)}
@@ -1323,7 +1329,7 @@ giaoCa(d, gc){
     const nhom = {};
     hang.forEach(p => { const n = p.sell ? p.category : 'Đồ dùng của quán'; (nhom[n] = nhom[n] || []).push(p); });
     const conLai = hang.filter(p => gc.hang[p.id] === undefined || gc.hang[p.id] === '').length;
-    /* Gọn một màn: máy tính chia 2–4 cột, mỗi mục một dải tên mảnh; nút
+    /* Gọn một màn: máy tính chia 2 cột, mỗi món một ô có viền; nút
        Tiếp dính đáy màn hình; gõ xong nhấn Enter (hoặc bấm =) là nhảy sang
        món kế tiếp chưa đếm — khỏi cuộn lên cuộn xuống tìm ô. */
     than = `
@@ -1419,7 +1425,7 @@ giaoCa(d, gc){
       </div>`;
   }
 
-  return `<div class="wrap${s === 2 ? ' wide' : ''}">
+  return `<div class="wrap">
     <button class="lui" data-act="tab" data-id="pos">‹ Quầy</button>
     <h2 style="margin-bottom:12px">${mo ? 'Nhận ca' : gc.mid ? 'Bàn giao giữa ca' : 'Chốt ca'}</h2>
     ${!mo && k.received ? `<div class="card catt ok" style="margin-bottom:12px"><span class="grow">Chốt ca <b>${esc(k.received.shift_name)}</b>
@@ -2851,8 +2857,27 @@ Object.assign(App, {
           toast('Đã lưu vân tay ngón ' + (ngon + 1), 'ok');
           this.render();
         }catch(e){
-          toast(e.message, 'bad');
           el.disabled = false; el.textContent = cu;
+          if (!e.trung) return toast(e.message, 'bad');
+          /* Vân tay này đã thuộc về khách khác: KHÔNG lưu. Hiện rõ đó là ai để
+             nhân viên biết — thường là khách cũ tạo thêm hồ sơ mới, hoặc lấy
+             nhầm tay người khác. */
+          let k = null;
+          try{ k = await API.call('member_get', {id: e.trung}); }catch(x){}
+          const m = k && k.member;
+          tiengBip(false);
+          VanTay.hop(`<div class="vtkq het">
+            ${k && k.photo ? `<img class="vtanh" src="${esc(k.photo)}" alt="">` : '<div class="vtanh trong">🙂</div>'}
+            <div class="vtto" style="color:var(--bad)">⚠ Vân tay này đã có trong hệ thống</div>
+            <div class="vtten">${m ? esc(m.name) : 'Hồ sơ #' + e.trung}</div>
+            ${m ? `<div class="vtto ${hanCua(m).cls}">${esc(hanCua(m).dai)}</div>` : ''}
+            <div class="dim" style="margin-top:6px">Chưa lưu vân tay. Nếu đây là cùng một người thì dùng hồ sơ cũ (gia hạn ở đó),
+              đừng tạo hồ sơ mới. Nếu khác người thì có thể đã lấy nhầm tay — lấy lại.</div>
+            <div class="row" style="gap:8px;margin-top:12px;justify-content:center">
+              <button class="btn ghost nho" data-vt="dong">Đóng</button>
+              <button class="btn pri nho" data-vt="hoso" data-id="${e.trung}">Mở hồ sơ ${m ? esc(m.name) : '#' + e.trung}</button>
+            </div>
+          </div>`, 60000);
         }
       },
       vtBat:    () => {
@@ -2901,6 +2926,13 @@ Object.assign(App, {
         const dau = this.data.packs.find(p => p.kind !== 'goi');
         this.dv = {pid: dau ? dau.id : 0, days: null, price: null, method: 'cash', note: '', from: ''};
         this.go('addon');
+      },
+      msPt:    async () => {
+        if (!this.hoiLai(el, `Đổi sang ${el.dataset.m === 'cash' ? 'tiền mặt' : 'chuyển khoản'}? Bấm lần nữa`, el.textContent)) return;
+        el.disabled = true;
+        try{ await API.call('membership_method', {id, method: el.dataset.m});
+             toast(`Đã đổi sang ${el.dataset.m === 'cash' ? 'tiền mặt' : 'chuyển khoản'} — két tính lại theo`, 'ok'); this.render(); }
+        catch(e){ el.disabled = false; toast(e.message, 'bad'); }
       },
       msEdit:  () => { this.msSua = id; document.getElementById('view').innerHTML = Views.member(this.data.mem, id); this.wireMember(); },
       msSave:  async () => {

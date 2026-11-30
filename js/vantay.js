@@ -69,7 +69,7 @@ const VanTay = {
       let r = null;
       for (let i = 0, phan = 0; phan === 0 || i < d.rows.length; i += N, phan++){
         const ds = d.rows.slice(i, i + N);
-        const qs = `?phan=${phan}&uu=${d.uu || 0}&v=${encodeURIComponent(d.version)}${i + N >= d.rows.length ? '&xong=1' : ''}`;
+        const qs = `?phan=${phan}&uu=${d.uu || 0}&uu2=${d.uu2 || 0}&v=${encodeURIComponent(d.version)}${i + N >= d.rows.length ? '&xong=1' : ''}`;
         r = await this.goi('/nap' + qs, ds.map(x => x[0] + '\t' + x[1] + '\t' + x[2]).join('\n'), 30000);
         if (!r.ok || r.nhan !== ds.length) return null;
       }
@@ -80,7 +80,7 @@ const VanTay = {
     if (r.mau !== d.rows.length) throw new Error(`Chương trình vân tay chỉ nhận ${r.mau}/${d.rows.length} mẫu — bấm Tải lại mẫu.`);
     if (!this.tt) return;
     this.tt.mau = r.mau; this.tt.ver = r.ver; this.verMayChu = d.version;
-    this.tt.active = d.active; this.tt.uu = d.uu;
+    this.tt.active = d.active; this.tt.uu = d.uu; this.tt.uu2 = d.uu2;
     this.veChip();
   },
 
@@ -106,14 +106,15 @@ const VanTay = {
         /* Đang lấy vân tay: lượt chờ quét vừa xong chỉ là chạm tay để giải
            phóng đầu đọc — bỏ kết quả, không ghi lượt vào cho ai. */
         if (this.dung > 0){ this.dangQuet = null; this.dangLam = ''; continue; }
-        if (r.code === 'tim_tiep'){
-          this.dangLam = 'tim'; this.veKhung();
-          /* Không phải khách đang tập — tìm tiếp trong khách cũ (vài giây). */
-          this.hop(`<div class="vtkq khong"><div class="vtto">🔎 Đang tìm trong khách cũ…</div>
-            <div class="dim">Không phải khách còn hạn — giữ khách chờ vài giây.</div></div>`, 30000);
+        /* Không phải khách còn hạn — tìm tiếp: vòng 2 khách hết hạn trong 3
+           tháng, vòng 3 khách cũ còn lại (chương trình quầy bản cũ: một vòng). */
+        for (let lan = 0; r.code === 'tim_tiep' && lan < 3; lan++){
+          this.dangLam = 'tim'; this.timVong = r.vong === 3 ? 3 : 2; this.veKhung();
+          this.hop(`<div class="vtkq khong"><div class="vtto">🔎 ${this.timVong === 3 ? 'Đang tìm trong khách cũ…' : 'Đang tìm trong khách hết hạn gần đây…'}</div>
+            <div class="dim">${this.timVong === 3 ? 'Không phải khách mới hết hạn — giữ khách chờ vài giây.' : 'Không phải khách còn hạn — giữ khách chờ một chút.'}</div></div>`, 30000);
           this.dangQuet = this.goi('/timtiep', '', 90000);
           r = await this.dangQuet;
-          if (!r.ok) this.dongHop();
+          if (!r.ok && r.code !== 'tim_tiep') this.dongHop();
         }
         this.dangQuet = null;
         if (r.code !== 'cho') this.dangLam = '';
@@ -219,7 +220,7 @@ const VanTay = {
     else if (this.dung > 0){ mau = 'warn'; chu = this.dangQuet ? 'Chạm tay lên đầu đọc một cái để mở bảng lấy vân tay'
       : 'Đang lấy vân tay cho khách — làm theo cửa sổ hướng dẫn'; }
     else if (!tt.mau){ mau = 'warn'; chu = 'Đang tải mẫu vân tay…'; }
-    else if (this.dangLam === 'tim'){ mau = 'warn'; den = 'nhay'; chu = 'Đang tìm trong khách cũ…'; }
+    else if (this.dangLam === 'tim'){ mau = 'warn'; den = 'nhay'; chu = this.timVong === 3 ? 'Đang tìm trong khách cũ…' : 'Đang tìm trong khách hết hạn 3 tháng gần đây…'; }
     else if (this.dangLam === 'cho'){ mau = 'ok'; den = 'nhay'; chu = 'Sẵn sàng — mời khách đặt tay lên đầu đọc'; }
     else { mau = 'ok'; chu = 'Đang xử lý…'; }
     const html = `<div class="vtdau"><span class="vtden ${den}"></span><b class="grow">${chu}</b>

@@ -1131,6 +1131,30 @@ case 'hold_end': {
 
 /* Quản lý chỉnh tay ngày của một gói: tặng thêm ngày, bảo lưu khi khách
    ốm, sửa chỗ lễ tân nhập nhầm. */
+/* Đổi cách trả tiền của một gói đã bán (tiền mặt ↔ chuyển khoản) — nhân
+   viên hay bấm nhầm. Chỉ đổi đúng cách trả, không đổi gói, giá hay ngày.
+   Gói còn nằm trong két đang mở thì máy quầy tự đổi được (két tính lại
+   ngay); gói đã chốt ca thì chỉ quản lý, vì biên bản chốt ca đó đã chụp số. */
+case 'membership_method': {
+  $u  = shRequireUser();
+  $id = (int)inp('id', 0);
+  $pt = (string)inp('method', '');
+  if (!in_array($pt, ['cash', 'transfer'], true)) out(['ok' => false, 'error' => 'Chỉ đổi giữa tiền mặt và chuyển khoản.'], 400);
+  $st = db()->prepare('SELECT * FROM memberships WHERE id = ?');
+  $st->execute([$id]);
+  $r = $st->fetch();
+  if (!$r) out(['ok' => false, 'error' => 'Không tìm thấy gói này.'], 404);
+  if (!in_array($r['method'], ['cash', 'transfer'], true) || (int)$r['price'] <= 0)
+    out(['ok' => false, 'error' => 'Gói này không thu tiền ở quầy — không có gì để đổi.'], 400);
+  if ($r['close_id'] !== null && !gLaQuanLy($u))
+    out(['ok' => false, 'code' => 'closed', 'error' => 'Gói này đã chốt ca — nhờ chủ / quản lý đổi.'], 403);
+  if ($r['method'] === $pt) out(['ok' => true, 'same' => true]);
+  db()->prepare('UPDATE memberships SET method = ? WHERE id = ?')->execute([$pt, $id]);
+  shAudit((int)$u['id'], 'membership_method', "#$id mem#{$r['member_id']} {$r['package_name']} {$r['price']}: {$r['method']} → $pt"
+          . ($r['close_id'] !== null ? " (đã chốt ca #{$r['close_id']})" : ''));
+  out(['ok' => true]);
+}
+
 case 'membership_save': {
   $u  = shRequireManager();
   $id = (int)inp('id', 0);
@@ -1482,10 +1506,12 @@ case 'fp_templates': {
   $dem = db()->prepare('SELECT COUNT(*) FROM member_fps f JOIN members m ON m.id = f.member_id WHERE m.end_date >= ?');
   $dem->execute([shToday()]);
   $conHan = (int)$dem->fetchColumn();
-  /* Vòng 1 ở máy quầy: khách còn hạn + hết hạn trong 60 ngày (người hay
-     quay lại gia hạn). Không thấy mới tìm tiếp trong khách cũ. */
-  $dem->execute([shAddDays(shToday(), -60)]);
-  out(['ok' => true, 'version' => $ver, 'active' => $conHan, 'uu' => (int)$dem->fetchColumn(), 'rows' => $ds]);
+  /* Máy quầy so theo 3 vòng (danh sách đã xếp sẵn đúng thứ tự này):
+       vòng 1: khách còn hạn                    — mẫu [0, uu)
+       vòng 2: khách hết hạn trong 3 tháng      — mẫu [uu, uu2) (hay quay lại gia hạn)
+       vòng 3: khách cũ còn lại                 — mẫu [uu2, hết) */
+  $dem->execute([shAddDays(shToday(), -90)]);
+  out(['ok' => true, 'version' => $ver, 'active' => $conHan, 'uu' => $conHan, 'uu2' => (int)$dem->fetchColumn(), 'rows' => $ds]);
 }
 
 /* Lưu mẫu vân tay vừa lấy ở quầy. Chưa có mẫu ngón đó thì máy quầy tự lưu;
