@@ -862,7 +862,7 @@ case 'member_get': {
   $ds = [];
   foreach ($st->fetchAll() as $r) {
     $ds[] = [
-      'id' => (int)$r['id'], 'package_name' => $r['package_name'], 'days' => (int)$r['days'],
+      'id' => (int)$r['id'], 'package_id' => (int)$r['package_id'], 'package_name' => $r['package_name'], 'days' => (int)$r['days'],
       'kind' => $r['kind'], 'hold_from' => $r['hold_from'], 'hold_to' => $r['hold_to'],
       /* Đang nghỉ bảo lưu và đây là dòng cuối hạn — mới rút ngắn được. */
       'can_end_hold' => $r['kind'] === 'baoluu' && $r['hold_from'] <= shToday() && shToday() < $r['hold_to']
@@ -1195,17 +1195,35 @@ case 'membership_save': {
   $r = $st->fetch();
   if (!$r) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
 
+  /* Đổi sang gói khác (chỉ với dòng gói tập): lấy tên + số ngày của gói
+     mới; giá khách đã đóng giữ nguyên. Không gửi ngày hết hạn thì tự tính
+     = ngày bắt đầu + số ngày gói. */
+  $goi = null;
+  $pid = (int)inp('package_id', 0);
+  if ($pid > 0 && $pid !== (int)$r['package_id']) {
+    if ($r['kind'] !== 'goi') out(['ok' => false, 'error' => 'Chỉ đổi được gói tập, không đổi được dịch vụ.'], 400);
+    $st = db()->prepare("SELECT * FROM packages WHERE id = ? AND kind = 'goi'");
+    $st->execute([$pid]);
+    $goi = $st->fetch();
+    if (!$goi) out(['ok' => false, 'error' => 'Không tìm thấy gói này.'], 404);
+  }
   $start = (string)inp('start_date', $r['start_date']);
-  $end   = (string)inp('end_date',   $r['end_date']);
   if ($start !== '' && !gNgay($start)) out(['ok' => false, 'error' => 'Ngày bắt đầu không đúng.'], 400);
+  $soNgay = $goi ? (int)$goi['days'] : (int)$r['days'];
+  $end   = (string)inp('end_date', '');
+  if ($end === '') $end = ($start !== '' && $soNgay > 0 && $r['kind'] === 'goi') ? shAddDays($start, $soNgay) : $r['end_date'];
   if (!gNgay($end)) out(['ok' => false, 'error' => 'Ngày hết hạn không đúng.'], 400);
   if ($start !== '' && $end <= $start) out(['ok' => false, 'error' => 'Ngày hết hạn phải sau ngày bắt đầu.'], 400);
 
   db()->prepare('UPDATE memberships SET start_date = ?, end_date = ?, note = ? WHERE id = ?')
       ->execute([$start, $end, trim((string)inp('note', $r['note'])), $id]);
+  if ($goi)
+    db()->prepare('UPDATE memberships SET package_id = ?, package_name = ?, days = ? WHERE id = ?')
+        ->execute([(int)$goi['id'], $goi['name'], (int)$goi['days'], $id]);
   gMemberRefresh((int)$r['member_id']);
-  shAudit((int)$u['id'], 'membership_save', "#$id {$r['start_date']}→{$r['end_date']} thành {$start}→$end");
-  out(['ok' => true]);
+  shAudit((int)$u['id'], 'membership_save', "#$id " . ($goi ? "gói {$r['package_name']} → {$goi['name']}, " : '')
+                                        . "{$r['start_date']}→{$r['end_date']} thành {$start}→$end");
+  out(['ok' => true, 'start_date' => $start, 'end_date' => $end]);
 }
 
 /* Xoá gói đã bán: chỉ chủ / quản lý. Máy quầy bán gói, thu tiền rồi tự

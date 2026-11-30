@@ -391,7 +391,7 @@ memRows(d, q, kieu){
 },
 
 /* ---------------- hội viên: hồ sơ ---------------- */
-member(d, suaId){
+member(d, suaId, packs){
   const m = d.member, h = hanCua(m);
   const ql = d.can_manage;
 
@@ -406,15 +406,28 @@ member(d, suaId){
   };
 
   const lichSu = d.history.length ? d.history.map(r => {
-    if (r.id === suaId) return `<div class="item cot">
+    if (r.id === suaId){
+      /* Dòng gói tập: chủ / quản lý đổi được sang gói khác + ngày bắt đầu;
+         hết hạn tự = bắt đầu + số ngày gói (vẫn sửa tay được). */
+      const goi = r.kind === 'goi' ? (packs || []).filter(p => p.kind === 'goi') : [];
+      const coGoi = goi.some(p => p.id === r.package_id);
+      const sauNo = d.history.some(x => x.id !== r.id && x.start_date && x.start_date >= r.end_date);
+      return `<div class="item cot msform" data-days="${r.days}">
       <b>${moTa(r).ten}</b>
+      ${goi.length ? `<div class="field" style="width:100%;margin-top:8px"><label>Gói tập</label>
+        <select id="msGoi">
+          ${coGoi ? '' : `<option value="0" data-days="${r.days}" selected>${esc(r.package_name)} (giữ nguyên)</option>`}
+          ${goi.map(p => `<option value="${p.id}" data-days="${p.days}" ${p.id === r.package_id ? 'selected' : ''}>${esc(p.name)} · ${p.days} ngày</option>`).join('')}
+        </select></div>` : ''}
       <div class="hai" style="width:100%;margin-top:8px">
         <div class="field"><label>Bắt đầu</label><input type="date" id="msStart" value="${esc(r.start_date)}"></div>
-        <div class="field"><label>Hết hạn</label><input type="date" id="msEnd" value="${esc(r.end_date)}"></div>
+        <div class="field"><label>Hết hạn${r.kind === 'goi' ? ' <span class="dim">(tự tính)</span>' : ''}</label><input type="date" id="msEnd" value="${esc(r.end_date)}"></div>
       </div>
-      <div class="row"><button class="btn pri nho" data-act="msSave" data-id="${r.id}">Lưu ngày</button>
+      ${goi.length ? `<p class="dim" style="margin:0 0 8px">Đổi gói không đổi số tiền khách đã đóng${r.price ? ' (' + dong(r.price) + ')' : ''}.${sauNo ? ' ⚠ Khách còn gói nối phía sau — gói đó không tự dời ngày.' : ''}</p>` : ''}
+      <div class="row"><button class="btn pri nho" data-act="msSave" data-id="${r.id}">Lưu</button>
         <button class="btn ghost nho" data-act="msEdit" data-id="0">Thôi</button></div>
     </div>`;
+    }
     const t = moTa(r);
     return `<div class="item ${r.kind !== 'goi' ? 'dv' : ''}">
       <div class="grow">
@@ -426,7 +439,7 @@ member(d, suaId){
         ${r.can_end_hold ? `<button class="btn nho" data-act="holdEnd" data-id="${r.id}" style="margin-top:8px">
             Khách đi tập lại hôm nay</button>` : ''}
       </div>
-      ${ql ? `<button class="suabtn" data-act="msEdit" data-id="${r.id}" title="Sửa ngày">✎</button>` : ''}
+      ${ql ? `<button class="suabtn" data-act="msEdit" data-id="${r.id}" title="${r.kind === 'goi' ? 'Đổi gói / ngày' : 'Sửa ngày'}">✎</button>` : ''}
       ${r.can_del ? `<button class="xoa" data-act="msDel" data-id="${r.id}" title="Xoá">×</button>` : ''}
     </div>`;
   }).join('') : '<div class="item"><span class="muted">Chưa đăng ký gói nào.</span></div>';
@@ -1956,7 +1969,8 @@ Object.assign(App, {
       }
       case 'member': {
         this.data.mem = await API.call('member_get', {id: this.memId});
-        view.innerHTML = Views.member(this.data.mem, this.msSua);
+        if (this.msSua) await this.layGoi();
+        view.innerHTML = Views.member(this.data.mem, this.msSua, this.data.packs);
         this.wireMember();
         break;
       }
@@ -2158,6 +2172,17 @@ Object.assign(App, {
   },
 
   wireMember(){
+    /* Khung sửa gói: đổi gói hoặc ngày bắt đầu thì hết hạn = bắt đầu + số ngày gói. */
+    const msf = document.querySelector('.msform');
+    if (msf){
+      const g = document.getElementById('msGoi'), bd = document.getElementById('msStart'), kt = document.getElementById('msEnd');
+      const tinh = () => {
+        const n = Number(g ? g.selectedOptions[0].dataset.days : msf.dataset.days);
+        if (g && bd.value && n > 0) kt.value = congNgay(bd.value, n);
+      };
+      if (g) g.addEventListener('change', tinh);
+      bd.addEventListener('change', tinh);
+    }
     const af = document.getElementById('anhFile');
     if (af) af.addEventListener('change', () => {
       const file = af.files && af.files[0];
@@ -2935,12 +2960,17 @@ Object.assign(App, {
              toast(`Đã đổi sang ${el.dataset.m === 'cash' ? 'tiền mặt' : 'chuyển khoản'} — két tính lại theo`, 'ok'); this.render(); }
         catch(e){ el.disabled = false; toast(e.message, 'bad'); }
       },
-      msEdit:  () => { this.msSua = id; document.getElementById('view').innerHTML = Views.member(this.data.mem, id); this.wireMember(); },
+      msEdit:  async () => {
+        if (id) try{ await this.layGoi(); }catch(e){}
+        this.msSua = id; document.getElementById('view').innerHTML = Views.member(this.data.mem, id, this.data.packs); this.wireMember();
+      },
       msSave:  async () => {
+        const g = document.getElementById('msGoi');
         try{
           await API.call('membership_save', {id, start_date: document.getElementById('msStart').value,
-                                             end_date: document.getElementById('msEnd').value});
-          this.msSua = 0; toast('Đã sửa ngày', 'ok'); this.render();
+                                             end_date: document.getElementById('msEnd').value,
+                                             package_id: g ? Number(g.value) : 0});
+          this.msSua = 0; this.data.packs = null; toast('Đã lưu', 'ok'); this.render();
         }catch(e){ toast(e.message, 'bad'); }
       },
       msDel: async () => {
