@@ -792,8 +792,14 @@ case 'member_search': {
   if (($q === '' || $loc === 'luuy' || $loc === 'no') && isset($locSql[$loc])) { $dk[] = $locSql[$loc][0]; $ts = array_merge($ts, $locSql[$loc][1]); }
 
   $thuTu = ['sap' => 'end_date ASC', 'het' => 'end_date DESC', 'no' => "$noSql DESC"];
+  /* Khách còn hạn lên đầu (theo tên), rồi khách hết hạn — ai mới hết lên
+     trước — cuối cùng là khách chưa đăng ký gói. Gõ tên phổ biến ("Huy")
+     ra cả trăm người thì người đang tập luôn nằm ở trên. */
+  $uuTien = "(end_date > ?) DESC, CASE WHEN end_date > ? THEN '' ELSE end_date END DESC, ";
+  $theoLoc = ($q === '' || $loc === 'no') && isset($thuTu[$loc]);
   $sql = 'SELECT * FROM members' . ($dk ? ' WHERE ' . implode(' AND ', $dk) : '')
-       . ' ORDER BY ' . (($q === '' || $loc === 'no') && isset($thuTu[$loc]) ? $thuTu[$loc] . ', ' : '') . 'name_kd LIMIT ' . ($loc === 'no' ? 500 : 80);
+       . ' ORDER BY ' . ($theoLoc ? $thuTu[$loc] . ', ' : $uuTien) . 'name_kd LIMIT ' . ($loc === 'no' ? 500 : 80);
+  if (!$theoLoc) { $ts[] = $nay; $ts[] = $nay; }
   $st = db()->prepare($sql);
   $st->execute($ts);
   $rows = array_map('gMemberRow', $st->fetchAll());
