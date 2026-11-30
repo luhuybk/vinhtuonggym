@@ -55,11 +55,11 @@ const VanTay = {
   async _dongBo(ep){
     if (!ep && Date.now() - this.luc < 60000 && this.tt.ver === this.verMayChu && this.verMayChu) return;
     this.luc = Date.now();
-    const v = await API.call('fp_templates', {check: 1});
+    const v = await voiHan(API.call('fp_templates', {check: 1}), 10000);
     this.verMayChu = v.version;
     if (this.tt.ver === v.version && !ep) return;
     this.veChip('Đang tải mẫu vân tay…');
-    const d = await API.call('fp_templates');
+    const d = await voiHan(API.call('fp_templates'), 60000);
     /* Gửi từng phần 800 mẫu, phần nào cũng kiểm đủ số — gửi một cục 3-4MB
        mà đứt giữa chừng thì chương trình quầy chỉ nạp được một nửa. */
     const N = 800;
@@ -76,8 +76,10 @@ const VanTay = {
     const r = await guiHet() || await guiHet();     /* hỏng thì gửi lại từ đầu một lần */
     if (!r) throw new Error('Chương trình vân tay nạp thiếu mẫu — mở lại chương trình rồi bấm Tải lại mẫu.');
     if (r.mau !== d.rows.length) throw new Error(`Chương trình vân tay chỉ nhận ${r.mau}/${d.rows.length} mẫu — bấm Tải lại mẫu.`);
+    if (!this.tt) return;
     this.tt.mau = r.mau; this.tt.ver = r.ver; this.verMayChu = d.version;
     this.tt.active = d.active; this.tt.uu = d.uu;
+    this.veChip();
   },
 
   async vong(){
@@ -87,7 +89,11 @@ const VanTay = {
     while (this.duocDung()){
       try{
         if (!this.tt || loiLienTiep) this.tt = await this.goi('/trangthai', '', 3000);
-        await this.dongBo(false);
+        /* Chương trình quầy chưa có mẫu nào thì phải chờ nạp xong. Đã có rồi thì
+           kiểm / nạp lại chạy song song — vòng quét KHÔNG đứng chờ máy chủ
+           (chương trình quầy nạp vào bộ đệm, nạp xong mới đổi sang bộ mới). */
+        if (!this.tt.mau) await this.dongBo(false);
+        else this.dongBo(false).catch(e => console.warn('vân tay: nạp mẫu', e.message));
         loiLienTiep = 0;
         this.veChip();
         if (this.dung > 0 || !this.tt.may){ await ngu(this.tt.may ? 400 : 5000); if (!this.tt.may) this.tt = null; continue; }
@@ -102,7 +108,8 @@ const VanTay = {
           if (!r.ok) this.dongHop();
         }
         this.dangQuet = null;
-        if (r.ok) await this.khop(r);
+        /* Không chờ máy chủ ghi lượt: quét người kế tiếp ngay (giờ cao điểm). */
+        if (r.ok) this.khop(r);
         else if (r.code === 'khong_khop') this.khongKhop(r);
         else if (r.code === 'khong_may'){ this.tt.may = false; this.veChip(); await ngu(5000); this.tt = null; }
         else if (r.code === 'loi') await ngu(1500);
@@ -121,8 +128,10 @@ const VanTay = {
   async khop(r){
     this.cuoi = Object.assign({luc: Date.now()}, r);
     let d;
-    try{ d = await API.call('fp_hit', {member_id: r.member_id}); }
-    catch(e){ return toast(e.message, 'bad'); }
+    const luot = this._luotKhop = (this._luotKhop || 0) + 1;
+    try{ d = await voiHan(API.call('fp_hit', {member_id: r.member_id}), 12000); }
+    catch(e){ return toast('Nhận ra khách #' + r.member_id + ' nhưng ' + e.message.toLowerCase(), 'bad'); }
+    if (luot !== this._luotKhop) return;     /* đã có người quét sau — khung của người đó quan trọng hơn */
     this.cuoi.ten = d.member.name;
     this.hienKhach(d, r);
   },
@@ -228,6 +237,25 @@ const VanTay = {
 };
 
 function ngu(ms){ return new Promise(r => setTimeout(r, ms)); }
+function voiHan(p, ms){
+  return Promise.race([p, new Promise((_, loi) => setTimeout(() => loi(new Error('Máy chủ trả lời chậm, mạng có vấn đề')), ms))]);
+}
+
+/* Máy quầy mở web cả ngày, không ai bấm F5 — có bản web mới thì tự tải lại
+   lúc rảnh (không có khung khách, không đang gõ, không đang lấy vân tay). */
+const BAN_WEB = (document.querySelector('script[src*="js/vantay.js"]') || {}).src || '';
+setInterval(async () => {
+  if (!VanTay.duocDung() || !BAN_WEB.includes('?v=')) return;
+  try{
+    const html = await (await fetch('./?kiemban=' + Date.now(), {cache: 'no-store'})).text();
+    const m = html.match(/js\/vantay\.js\?v=([a-z0-9]+)/);
+    if (!m || BAN_WEB.endsWith('?v=' + m[1])) return;
+    const hop = document.getElementById('vtHop');
+    const ban = VanTay.dung > 0 || (hop && !hop.hidden) || ['INPUT', 'TEXTAREA', 'SELECT'].includes((document.activeElement || {}).tagName)
+      || App.tab === 'giaoca' || Object.keys(App.cart || {}).length;
+    if (!ban) location.reload();
+  }catch(e){}
+}, 5 * 60000);
 
 /* Tiếng bíp: cao = mời vào, trầm = có chuyện (hết hạn / nợ / không nhận ra). */
 function tiengBip(tot){
