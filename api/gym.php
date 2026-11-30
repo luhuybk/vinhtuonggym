@@ -1188,7 +1188,32 @@ case 'pigym_import': {
   $themGoi = db()->prepare("INSERT INTO memberships (member_id, package_id, package_name, kind, days, start_date, end_date,
                               price, method, employee_id, close_id, note, created_at) VALUES (?,?,?,?,?,?,?,?,'import',?,0,?,?)");
 
-  $kq = ['add' => 0, 'merge' => 0, 'skip' => 0, 'ms' => 0, 'active' => 0, 'rows' => []];
+  $kq = ['add' => 0, 'merge' => 0, 'skip' => 0, 'ms' => 0, 'active' => 0, 'rows' => [],
+         'upd' => 0, 'ms_add' => 0, 'ms_del' => 0, 'keep' => 0, 'changed' => []];
+
+  /* Cập nhật đầy đủ (file dựng thẳng từ CSDL piGym, có mã khách cho từng lượt
+     gói): khách đã nhập rồi thì đồng bộ lại các lượt gói NHẬP TỪ piGym cho
+     đúng y piGym — thêm lượt mới đăng ký bên piGym, bỏ lượt lần nhập Excel
+     trước ghép nhầm (ghép theo tên). Gói bán trên web (tiền mặt / chuyển
+     khoản) không đụng tới. Khách nào quản lý đã sửa / xoá tay gói nhập trên
+     web thì giữ nguyên cả khách, không đồng bộ. */
+  $du = (bool)inp('full', false);
+  $giuKhach = [];
+  if ($du) {
+    foreach (db()->query("SELECT action, detail FROM audit_log WHERE action IN ('membership_save','membership_del')")->fetchAll() as $a) {
+      if ($a['action'] === 'membership_del' && preg_match('/mem#(\d+)/', $a['detail'], $mm)) $giuKhach[(int)$mm[1]] = 1;
+      elseif (preg_match('/^#(\d+)/', $a['detail'], $mm)) {
+        $st = db()->prepare("SELECT member_id FROM memberships WHERE id = ? AND method = 'import'");
+        $st->execute([(int)$mm[1]]);
+        if ($x = $st->fetchColumn()) $giuKhach[(int)$x] = 1;
+      }
+    }
+  }
+  $layGoiCu = db()->prepare("SELECT id, start_date, end_date, package_name FROM memberships WHERE member_id = ? AND method = 'import'");
+  $hetWeb   = db()->prepare("SELECT COALESCE(MAX(end_date), '') FROM memberships WHERE member_id = ? AND method <> 'import'");
+  $layKh    = db()->prepare('SELECT id, name, end_date, note FROM members WHERE pg_id = ?');
+  $xoaGoi   = db()->prepare('DELETE FROM memberships WHERE id = ?');
+  $suaGhi   = db()->prepare('UPDATE members SET note = ? WHERE id = ?');
   if (!$xem) db()->beginTransaction();
   foreach ($ds as $m) {
     $ma   = (int)($m['c'] ?? 0);
@@ -1202,7 +1227,48 @@ case 'pigym_import': {
     foreach ($goiS as $g) if (gNgay((string)($g[3] ?? '')) && $g[3] > $het) $het = $g[3];
 
     $timMa->execute([$ma]);
-    if ($timMa->fetchColumn()) { $kq['skip']++; continue; }
+    if ($timMa->fetchColumn()) {
+      if (!$du) { $kq['skip']++; continue; }
+      $layKh->execute([$ma]);
+      $kh = $layKh->fetch();
+      $mid = (int)$kh['id'];
+      if (isset($giuKhach[$mid])) { $kq['keep']++; continue; }
+      $khoa = function ($bd, $het, $ten) { return $bd . '|' . $het . '|' . gKhongDau(trim((string)$ten)); };
+      /* Đếm theo số lần: piGym có khi ghi trùng hai lượt y hệt — giữ đủ cả hai. */
+      $moi = [];
+      foreach ($goiS as $g) if (is_array($g) && gNgay((string)($g[3] ?? '')))
+        $moi[$khoa(gNgay((string)($g[2] ?? '')) ? (string)$g[2] : '', (string)$g[3], $g[0])][] = $g;
+      $layGoiCu->execute([$mid]);
+      $dung = []; $bo = [];
+      foreach ($layGoiCu->fetchAll() as $r) {
+        $k = $khoa($r['start_date'], $r['end_date'], $r['package_name']);
+        if (count($moi[$k] ?? []) > ($dung[$k] ?? 0)) $dung[$k] = ($dung[$k] ?? 0) + 1; else $bo[] = (int)$r['id'];
+      }
+      $them = [];
+      foreach ($moi as $k => $ds) foreach (array_slice($ds, $dung[$k] ?? 0) as $g) $them[] = $g;
+      /* Gói giờ ghép đúng theo mã khách — bỏ dòng nhắc "ghép theo ước đoán". */
+      $ghiMoi = trim(preg_replace('/\s*(·\s*)?piGym có \d+ khách cùng tên "[^"]*": \d+ lượt gói ghép theo ước đoán, hỏi lại khách khi gia hạn\s*/u', ' ', (string)$kh['note']));
+      $ghiMoi = trim(preg_replace('/^·\s*|\s*·$/u', '', $ghiMoi));
+      if (!$xem && $ghiMoi !== (string)$kh['note']) $suaGhi->execute([$ghiMoi, $mid]);
+      if (!$them && !$bo) { $kq['skip']++; continue; }
+      $kq['upd']++; $kq['ms_add'] += count($them); $kq['ms_del'] += count($bo);
+      $hetWeb->execute([$mid]);
+      $hetMoi = (string)$hetWeb->fetchColumn();
+      foreach ($moi as $ds) foreach ($ds as $g) if ($g[3] > $hetMoi) $hetMoi = (string)$g[3];
+      if ($hetMoi !== (string)$kh['end_date'] && ($hetMoi > $nay || (string)$kh['end_date'] > $nay) && count($kq['changed']) < 400)
+        $kq['changed'][] = ['id' => $mid, 'code' => $ma, 'name' => $kh['name'], 'from' => (string)$kh['end_date'], 'to' => $hetMoi,
+                            'add' => count($them), 'del' => count($bo)];
+      if ($xem) continue;
+      foreach ($bo as $x) $xoaGoi->execute([$x]);
+      foreach ($them as $g) {
+        $tenGoi = trim((string)$g[0]);
+        $themGoi->execute([$mid, $goi[gKhongDau($tenGoi)] ?? null, $tenGoi, ($g[1] ?? '') === 'congngay' ? 'congngay' : 'goi',
+                           (int)($g[4] ?? 0), gNgay((string)($g[2] ?? '')) ? (string)$g[2] : '', (string)$g[3],
+                           (int)($g[5] ?? 0), (int)$u['id'], (string)($g[7] ?? 'piGym'), (int)($g[6] ?? 0) ?: time()]);
+      }
+      gMemberRefresh($mid);
+      continue;
+    }
     $cu = null;
     if ($so !== '') {
       $timSo->execute([$so]);
@@ -1236,7 +1302,8 @@ case 'pigym_import': {
   }
   if (!$xem) {
     db()->commit();
-    shAudit((int)$u['id'], 'pigym_import', "thêm {$kq['add']}, gộp {$kq['merge']}, bỏ {$kq['skip']}, {$kq['ms']} lượt gói");
+    shAudit((int)$u['id'], 'pigym_import', "thêm {$kq['add']}, gộp {$kq['merge']}, bỏ {$kq['skip']}, {$kq['ms']} lượt gói"
+            . ($du ? ", cập nhật {$kq['upd']} khách (+{$kq['ms_add']} / −{$kq['ms_del']} lượt), giữ {$kq['keep']}" : ''));
   }
   out(['ok' => true, 'saved' => !$xem] + $kq);
 }
@@ -1316,8 +1383,8 @@ case 'member_photo_save': {
   $st = db()->prepare('SELECT 1 FROM member_photos WHERE member_id = ?');
   $st->execute([$mid]);
   $da = (bool)$st->fetchColumn();
-  if ($da && !gLaQuanLy($u))
-    out(['ok' => false, 'code' => 'locked', 'error' => 'Khách đã có ảnh — nhờ chủ / quản lý đổi ảnh.'], 403);
+  /* Từ 30/11 nhân viên quầy được chụp lại ảnh (ảnh piGym cũ, mờ, khách đổi
+     kiểu tóc…). Mỗi lần đổi đều ghi nhật ký ai đổi; xoá ảnh vẫn chỉ quản lý. */
   db()->prepare("INSERT OR REPLACE INTO member_photos (member_id, photo, source, employee_id, created_at) VALUES (?,?,'app',?,?)")
       ->execute([$mid, $a, (int)$u['id'], time()]);
   shAudit((int)$u['id'], 'member_photo', ($da ? 'đổi' : 'thêm') . " ảnh #$mid");

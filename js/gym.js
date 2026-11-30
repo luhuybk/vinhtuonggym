@@ -861,11 +861,11 @@ anhVt(d){
         <div style="margin-top:4px"><b>📷 Ảnh:</b> ${coAnh
           ? `<span class="dim">${nguon(d.photo_src)}${d.photo_src === 'app' && d.photo_at ? ' · ' + ngayGio(d.photo_at) : ''}</span>`
           : '<span class="dim">chưa có</span>'}</div>
-        ${!coAnh || ql ? `<div class="row nutanh">
+        <div class="row nutanh">
             <button class="btn ghost nho" data-act="anhMo">📷 ${coAnh ? 'Chụp lại' : 'Chụp ảnh'}</button>
             <label class="btn ghost nho">🖼 Chọn ảnh<input type="file" id="anhFile" accept="image/*" hidden></label>
-            ${coAnh ? '<button class="btn ghost nho" data-act="anhXoa" style="color:var(--bad)">Xoá ảnh</button>' : ''}
-          </div>` : '<div class="dim" style="margin-top:4px">Đổi ảnh: nhờ chủ / quản lý</div>'}
+            ${coAnh && ql ? '<button class="btn ghost nho" data-act="anhXoa" style="color:var(--bad)">Xoá ảnh</button>' : ''}
+          </div>
       </div>
     </div>
     <div id="anhCam"></div>
@@ -915,7 +915,16 @@ pigym(pg){
     ${Views.pigymCat(pg.cat)}
     ${Views.pigymVt(pg)}
     ${k ? `<div style="margin-top:12px">
-        <b>Khách — ${k.saved ? (pg.err ? 'nhập dở, đã vào' : 'đã nhập xong') : 'sẽ nhập'}: ${k.add} khách mới · ${k.merge} gộp vào khách đã có · ${k.skip} bỏ qua (đã nhập rồi)</b>
+        <b>Khách — ${k.saved ? (pg.err ? 'nhập dở, đã vào' : 'đã nhập xong') : 'sẽ nhập'}: ${k.add} khách mới · ${k.merge} gộp vào khách đã có${pg.full
+          ? ` · ${k.upd} khách cập nhật gói · ${k.skip} đã khớp piGym` : ` · ${k.skip} bỏ qua (đã nhập rồi)`}</b>
+        ${pg.full && (k.upd || k.keep) ? `<div class="dim">Cập nhật theo đúng mã khách piGym: thêm ${k.ms_add} lượt gói, bỏ ${k.ms_del} lượt lần trước ghép nhầm
+          (ghép theo tên). Gói bán trên web không đụng tới.${k.keep ? ` ${k.keep} khách quản lý đã sửa gói tay trên web — giữ nguyên.` : ''}</div>` : ''}
+        ${(k.changed || []).length ? `<div class="tblwrap" style="margin-top:8px"><table>
+          <thead><tr><th>Mã</th><th>Tên</th><th>Tập tới (hiện tại)</th><th>Sau cập nhật</th></tr></thead>
+          <tbody>${k.changed.sort((a, b) => a.to < b.to ? 1 : -1).map(r => `<tr><td>${r.code}</td>
+            <td><button class="lienket" data-act="memOpen" data-id="${r.id}">${esc(r.name)}</button></td>
+            <td>${r.from ? ngayDep(congNgay(r.from, -1)) : '—'}</td><td><b>${r.to ? ngayDep(congNgay(r.to, -1)) : '—'}</b></td></tr>`).join('')}</tbody>
+        </table></div><div class="dim" style="margin-top:4px">Khách còn hạn (trước hoặc sau) mà ngày hết hạn đổi — xem kỹ trước khi bấm nhập.</div>` : ''}
         <div class="dim">${k.ms} lượt gói · ${k.active} khách còn hạn${k.saved ? '' : ` · file làm ngày ${ngayDep(pg.made || '')}`}</div>
         <p class="dim" style="margin:4px 0 0">Gói nhập vào không tính vào doanh thu hay két — tiền đó piGym đã thu.
           Gộp = khách lễ tân đã tạo trên app, trùng cả số điện thoại lẫn tên.</p>
@@ -929,7 +938,7 @@ pigym(pg){
     ${(() => {
       if (!k || k.saved) return '';
       const c = pg.cat, coCat = c && !c.done && !c.saved && (c.packages.length + c.products.length);
-      const viec = [k.add + k.merge ? `${k.add + k.merge} khách` : '', coCat ? `${c.packages.length} gói` : '', coCat ? `${c.products.length} món hàng` : '']
+      const viec = [k.add + k.merge ? `${k.add + k.merge} khách` : '', k.upd && !k.saved ? `cập nhật ${k.upd} khách` : '', coCat ? `${c.packages.length} gói` : '', coCat ? `${c.products.length} món hàng` : '']
         .filter(Boolean);
       return viec.length ? `<button class="btn pri" data-act="pgSave" style="margin-top:12px">Nhập ${viec.join(' + ')}</button>` : '';
     })()}
@@ -2818,7 +2827,10 @@ Object.assign(App, {
         const cu = el.textContent;
         el.disabled = true; el.textContent = 'Đặt tay theo hướng dẫn trên màn hình…';
         try{
-          await VanTay.lay(this.memId, ngon);
+          await VanTay.lay(this.memId, ngon, buoc => {
+            el.textContent = buoc === 'cham' ? '👆 Chạm tay lên đầu đọc một cái…' : 'Đặt tay theo hướng dẫn trên màn hình…';
+            VanTay.veKhung();
+          });
           toast('Đã lưu vân tay ngón ' + (ngon + 1), 'ok');
           this.render();
         }catch(e){
@@ -3306,7 +3318,7 @@ Object.assign(App, {
         this.pg = {err: 'File này không phải file nhập piGym.'};
         return this.render();
       }
-      this.pg = {members: d.members, made: d.made, packages: d.packages || [], products: d.products || []};
+      this.pg = {members: d.members, made: d.made, full: !!d.full, packages: d.packages || [], products: d.products || []};
       this.chayPigym(true);
     });
   },
@@ -3316,7 +3328,7 @@ Object.assign(App, {
      trọn vẹn; đứt thì chọn lại file nhập tiếp — phần đã vào tự được bỏ qua. */
   async chayPigym(xem){
     const pg = this.pg, ds = pg.members, n = 500;
-    const kq = {add: 0, merge: 0, skip: 0, ms: 0, active: 0, rows: [], saved: !xem};
+    const kq = {add: 0, merge: 0, skip: 0, ms: 0, active: 0, rows: [], upd: 0, ms_add: 0, ms_del: 0, keep: 0, changed: [], saved: !xem};
     try{
       if ((pg.packages || []).length + (pg.products || []).length && !(pg.cat && (pg.cat.done || pg.cat.saved))){
         pg.busy = xem ? 'Đang đọc thử gói tập và hàng hoá…' : 'Đang nhập gói tập và hàng hoá…';
@@ -3327,14 +3339,15 @@ Object.assign(App, {
       for (let i = 0; i < ds.length; i += n){
         pg.busy = `${xem ? 'Đang đọc thử' : 'Đang nhập'}… ${Math.min(i + n, ds.length)}/${ds.length} khách`;
         pg.kq = null; this.render();
-        const r = await API.call('pigym_import', {members: ds.slice(i, i + n), preview: xem});
-        for (const k of ['add', 'merge', 'skip', 'ms', 'active']) kq[k] += r[k];
+        const r = await API.call('pigym_import', {members: ds.slice(i, i + n), preview: xem, full: !!pg.full});
+        for (const k of ['add', 'merge', 'skip', 'ms', 'active', 'upd', 'ms_add', 'ms_del', 'keep']) kq[k] += r[k] || 0;
         kq.rows.push(...r.rows);
+        kq.changed.push(...(r.changed || []));
       }
       pg.err = '';
     }catch(e){ pg.err = e.message + (xem ? '' : ' — chọn lại file để nhập tiếp, phần đã vào sẽ tự bỏ qua.'); }
     pg.busy = ''; pg.kq = kq;
-    if (!xem && !pg.err) toast(`Đã nhập ${kq.add + kq.merge} khách từ piGym`, 'ok');
+    if (!xem && !pg.err) toast(`Đã nhập ${kq.add + kq.merge} khách${kq.upd ? `, cập nhật ${kq.upd} khách` : ''} từ piGym`, 'ok');
     this.render();
   },
 

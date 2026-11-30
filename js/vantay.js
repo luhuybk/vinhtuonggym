@@ -102,6 +102,9 @@ const VanTay = {
         this.dangLam = 'cho'; this.veKhung();
         this.dangQuet = this.goi('/quet', '', 90000);
         let r = await this.dangQuet;
+        /* Đang lấy vân tay: lượt chờ quét vừa xong chỉ là chạm tay để giải
+           phóng đầu đọc — bỏ kết quả, không ghi lượt vào cho ai. */
+        if (this.dung > 0){ this.dangQuet = null; this.dangLam = ''; continue; }
         if (r.code === 'tim_tiep'){
           this.dangLam = 'tim'; this.veKhung();
           /* Không phải khách đang tập — tìm tiếp trong khách cũ (vài giây). */
@@ -192,7 +195,8 @@ const VanTay = {
     let mau = 'bad', den = '', chu;
     if (!tt) chu = 'Chương trình vân tay chưa chạy — mở biểu tượng "May van tay quay" ngoài màn hình máy tính, đợi 10–30 giây';
     else if (!tt.may) chu = 'Không thấy đầu đọc vân tay — kiểm tra dây USB';
-    else if (this.dung > 0){ mau = 'warn'; chu = 'Đang lấy vân tay cho khách — làm theo cửa sổ hướng dẫn'; }
+    else if (this.dung > 0){ mau = 'warn'; chu = this.dangQuet ? 'Chạm tay lên đầu đọc một cái để mở bảng lấy vân tay'
+      : 'Đang lấy vân tay cho khách — làm theo cửa sổ hướng dẫn'; }
     else if (!tt.mau){ mau = 'warn'; chu = 'Đang tải mẫu vân tay…'; }
     else if (this.dangLam === 'tim'){ mau = 'warn'; den = 'nhay'; chu = 'Đang tìm trong khách cũ…'; }
     else if (this.dangLam === 'cho'){ mau = 'ok'; den = 'nhay'; chu = 'Sẵn sàng — mời khách đặt tay lên đầu đọc'; }
@@ -252,12 +256,18 @@ const VanTay = {
 
   /* Lấy vân tay mới cho khách: dừng vòng quét, chờ lượt /quet đang dở xong,
      mở cửa sổ hướng dẫn của SecuGen trên máy quầy (đặt tay vài lần). */
-  async lay(mid, ngon){
+  /* bao(buoc): 'cham' = đầu đọc đang chờ lượt quét cũ (tới 10 giây) — chạm
+     tay một cái là xong ngay, khỏi đứng chờ; 'lay' = bảng lấy vân tay đã mở. */
+  async lay(mid, ngon, bao){
     if (!this.san()) throw new Error('Chưa thấy chương trình vân tay ở máy này.');
     this.dung++;
     this.veChip();
     try{
-      if (this.dangQuet) await this.dangQuet.catch(() => {});
+      if (this.dangQuet){
+        if (bao) bao('cham');
+        await this.dangQuet.catch(() => {});
+      }
+      if (bao) bao('lay');
       const r = await this.goi('/lay', '', 180000);
       if (!r.ok) throw new Error(r.code === '513' || r.code === '514' ? 'Đã huỷ lấy vân tay.' : (r.error || 'Chưa lấy được vân tay.'));
       if (r.trung >= 0 && r.trung !== mid){
