@@ -128,15 +128,24 @@ const lechTien = (n, gon) => n === 0 ? `<span class="badge on">${gon ? 'khớp' 
 /* Số tiền có dấu: +10.000đ / −20.000đ. */
 const soDau = n => (n > 0 ? '+' : n < 0 ? '−' : '') + dong(Math.abs(n));
 
-/* Ô chỉnh tiền đầu ca: gõ tới đâu hiện chênh tới đó. */
+/* Ô tiền chỉnh đầu ca / thu chi: gõ tới đâu hiện số đủ (510 → 510.000đ) tới
+   đó, rời ô thì viết lại có dấu chấm. Không viết lại ngay lúc gõ — gõ "5"
+   mà nhảy thành "5.000" thì không gõ tiếp được. */
 document.addEventListener('input', e => {
-  if (!e.target || e.target.id !== 'dcTien') return;
-  const o = document.getElementById('dcLech');
+  const t = e.target;
+  if (!t || (t.id !== 'dcTien' && t.id !== 'chiTien')) return;
+  const o = document.getElementById(t.id === 'dcTien' ? 'dcLech' : 'chiXem');
   if (!o) return;
-  const v = e.target.value.trim();
-  const lech = v ? (v === '0' ? 0 : doiTien(v)) - Number(e.target.dataset.cu) : 0;
-  o.innerHTML = !v ? '' : lech === 0 ? 'Đúng bằng số đang tính.'
-    : `Sẽ ghi một dòng chỉnh <b>${soDau(lech)}</b> vào két.`;
+  const v = t.value.trim(), n = v === '0' ? 0 : doiTien(v);
+  if (t.id === 'chiTien') { o.innerHTML = v && n ? `= <b>${dong(n)}</b>` : ''; return; }
+  const lech = v ? n - Number(t.dataset.cu) : 0;
+  o.innerHTML = !v ? '' : lech === 0 ? `<b>${dong(n)}</b> — đúng bằng số đang tính.`
+    : `Tiền đầu ca mới <b>${dong(n)}</b> · ghi một dòng chỉnh <b>${soDau(lech)}</b> vào két.`;
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (!t || (t.id !== 'dcTien' && t.id !== 'chiTien') || !t.value.trim()) return;
+  t.value = t.value.trim() === '0' ? '0' : oTien(doiTien(t.value));
 });
 
 /* Kéo thả để xếp thứ tự.
@@ -1044,7 +1053,8 @@ pos(d, products, cat){
             <button data-act="chiLoai" data-v="thu" class="${App.chiLoai === 'thu' ? 'on' : ''}">+ Thu vào</button>
           </div>
           <div class="hai" style="margin-top:10px">
-            <div class="field"><label>Số tiền</label><input id="chiTien" inputmode="numeric" placeholder="20 = 20.000đ"></div>
+            <div class="field"><label>Số tiền</label><div class="otien"><input id="chiTien" inputmode="numeric" placeholder="20 = 20.000"></div>
+              <div id="chiXem" class="dim" style="margin-top:4px"></div></div>
             <div class="field"><label>${App.chiLoai === 'thu' ? 'Tiền ở đâu ra' : 'Chi cho việc gì'}</label>
               <input id="chiLyDo" placeholder="${App.chiLoai === 'thu' ? 'chủ bỏ thêm tiền lẻ, khách gửi lại…' : 'mua đá, nước lau sàn…'}" autocomplete="off"></div>
           </div>
@@ -1210,7 +1220,7 @@ dcKet(k){
   return `<div class="dcket">
     <div class="kdong"><span>Tiền đầu ca đang tính${k.adjust_cash ? ` <span class="dim">(để lại ${dong(k.opening_cash)}, đã chỉnh ${soDau(k.adjust_cash)})</span>` : ''}</span><b>${dong(cu)}</b></div>
     <div class="field"><label>Tiền đầu ca đúng là</label>
-      <input id="dcTien" class="sotien" inputmode="numeric" placeholder="gõ 510 là 510.000đ" data-cu="${cu}"></div>
+      <div class="otien"><input id="dcTien" class="sotien" inputmode="numeric" placeholder="gõ 510 là 510.000" data-cu="${cu}"></div></div>
     <div class="field"><label>Lý do <span class="dim">(không bắt buộc)</span></label>
       <input id="dcLyDo" placeholder="đã kiểm, lệch tiền lẻ…" autocomplete="off"></div>
     <div id="dcLech" class="dim" style="margin:-4px 0 10px"></div>

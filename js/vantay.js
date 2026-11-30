@@ -190,7 +190,7 @@ const VanTay = {
     if (!k) return;
     const tt = this.tt;
     let mau = 'bad', den = '', chu;
-    if (!tt) chu = 'Chương trình vân tay chưa chạy — mở biểu tượng "May van tay quay" ngoài màn hình máy tính';
+    if (!tt) chu = 'Chương trình vân tay chưa chạy — mở biểu tượng "May van tay quay" ngoài màn hình máy tính, đợi 10–30 giây';
     else if (!tt.may) chu = 'Không thấy đầu đọc vân tay — kiểm tra dây USB';
     else if (this.dung > 0){ mau = 'warn'; chu = 'Đang lấy vân tay cho khách — làm theo cửa sổ hướng dẫn'; }
     else if (!tt.mau){ mau = 'warn'; chu = 'Đang tải mẫu vân tay…'; }

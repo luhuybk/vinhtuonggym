@@ -1003,3 +1003,6 @@ details.quayout{margin-top:6px;padding:12px 14px}
 /* Ô chủ chỉnh tiền đầu ca, nằm trong thẻ két ở Quầy. */
 .dcket{margin-top:12px;padding-top:12px;border-top:1px dashed var(--line)}
 .dcket .kdong{margin-bottom:10px}
+.otien{position:relative}
+.otien input{padding-right:30px}
+.otien::after{content:'đ';position:absolute;right:12px;top:50%;transform:translateY(-50%);color:var(--tx2);font-weight:600;pointer-events:none}
