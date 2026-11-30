@@ -1211,7 +1211,7 @@ giaoCa(d, gc){
   const pgDs = d.pigym || [];
   const pgThieu = pgDs.filter(r => !gc.pg[r.id]);
   const pgSo = (gc.pgSo || '').trim();
-  const pgLech = !mo && pgSo !== '' && Number(pgSo) !== pgDs.length;
+  const pgLech = !mo && d.pg_check && pgSo !== '' && Number(pgSo) !== pgDs.length;
   const dem = doiTien(gc.dem);
   const lech = dem - k.expected_cash;
   const dsLech = hang.filter(p => gc.hang[p.id] !== undefined && gc.hang[p.id] !== '' && Number(gc.hang[p.id]) !== p.stock);
@@ -1304,7 +1304,7 @@ giaoCa(d, gc){
   }
 
   if (s === 4){
-    const can = lech !== 0 || dsLech.length || pgLech || (!mo && pgThieu.length);
+    const can = lech !== 0 || dsLech.length || pgLech || (!mo && d.pg_check && pgThieu.length);
     than = `
       <div class="card kebang">
         <div class="kdong"><span>Tiền mặt phải có</span><b>${dong(k.expected_cash)}</b></div>
@@ -1317,12 +1317,12 @@ giaoCa(d, gc){
         ${dsLech.map(p => `<div class="kdong"><span>${esc(p.name)}</span><b>máy ${p.stock} · đếm ${esc(gc.hang[p.id])}
           (${Number(gc.hang[p.id]) - p.stock > 0 ? '+' : ''}${Number(gc.hang[p.id]) - p.stock})</b></div>`).join('')}
       </div>` : ''}
-      ${mo ? '' : `<div class="card kebang">
+      ${mo ? '' : `${!d.pg_check ? '' : `<div class="card kebang">
         <div class="kdong tong"><span>Đối chiếu piGym</span>${!pgLech && !pgThieu.length
           ? '<span class="badge on">Khớp ✓</span>' : '<span class="badge warn">Có lệch</span>'}</div>
         <div class="kdong"><span>piGym ghi · app ghi</span><b>${esc(pgSo)} · ${pgDs.length} lượt</b></div>
         ${pgThieu.map(r => `<div class="kdong"><span>${esc(r.member)} · ${esc(r.package)}</span><b>chưa thấy trên piGym</b></div>`).join('')}
-      </div>
+      </div>`}
       <div class="card kebang">
         <div class="kdong tong"><span>Để lại hết trong két</span><b>${dong(dem)}</b></div>
         <p class="dim" style="margin:6px 0 0">${gc.mid ? 'Người làm tiếp nhận ca, đếm lại đúng số này.'
@@ -1332,7 +1332,7 @@ giaoCa(d, gc){
       <div class="card">
         <div class="field" style="margin:0"><label>Ghi chú ${can ? '<b style="color:var(--warn)">— có lệch, ghi lý do</b>' : '<span class="dim">(không bắt buộc)</span>'}</label>
           <input id="gcNote" value="${esc(gc.note || '')}" autocomplete="off"
-                 placeholder="${can ? (mo ? 'ví dụ: ca sáng báo đã đưa chủ 50k' : pgLech || pgThieu.length ? 'ví dụ: piGym có khách X chưa nhập app…' : 'ví dụ: thối nhầm, khách nợ…') : ''}"></div>
+                 placeholder="${can ? (mo ? 'ví dụ: ca sáng báo đã đưa chủ 50k' : pgLech || (d.pg_check && pgThieu.length) ? 'ví dụ: piGym có khách X chưa nhập app…' : 'ví dụ: thối nhầm, khách nợ…') : ''}"></div>
       </div>
       <p class="dim" style="margin:0 0 10px">${mo
         ? 'Nhận ca xong, số đếm được thành số đầu ca của bạn. Lệch (nếu có) được ghi vào biên bản giao ca, không tính cho ca của bạn.'
@@ -1376,7 +1376,7 @@ giaoCa(d, gc){
 buocGiaoCa(d, gc){
   const b = [[1, 'Tiền mặt']];
   if ((d.count_items || []).length) b.push([2, 'Hàng & đồ dùng']);
-  if (gc.mode !== 'open') b.push([3, 'piGym']);
+  if (gc.mode !== 'open' && d.pg_check) b.push([3, 'piGym']);
   b.push([4, 'Xác nhận']);
   return b;
 },
@@ -2594,7 +2594,8 @@ Object.assign(App, {
     const dem = doiTien(gc.dem);
     const hang = this.data.pos.count_items || [];
     const pgDs = this.data.pos.pigym || [];
-    const pgLech = gc.mode !== 'open' && (Number(gc.pgSo) !== pgDs.length || pgDs.some(r => !gc.pg[r.id]));
+    const pgOn = !!this.data.pos.pg_check;
+    const pgLech = pgOn && gc.mode !== 'open' && (Number(gc.pgSo) !== pgDs.length || pgDs.some(r => !gc.pg[r.id]));
     const coLech = dem !== k.expected_cash || hang.some(p => Number(gc.hang[p.id]) !== p.stock) || pgLech;
     if (coLech && !(gc.note || '').trim()) return toast('Có lệch — ghi lý do vào ô ghi chú rồi mới xác nhận', 'warn');
     if (!this.hoiLai(el, 'Chắc chắn? Bấm lần nữa', gc.mode === 'open' ? 'Xác nhận nhận ca' : gc.mid ? 'Bàn giao ca' : 'Chốt ca')) return;
@@ -2606,7 +2607,7 @@ Object.assign(App, {
                                         employee_id: gc.nguoi || undefined})
         : await API.call('drawer_close', {shift_id: gc.ca, counted_cash: dem,
             expected_cash: k.expected_cash, items, note: gc.note, mid: gc.mid ? 1 : 0, employee_id: gc.nguoi || undefined,
-            pg_count: Number(gc.pgSo), pg_ok: pgDs.filter(r => gc.pg[r.id]).map(r => r.id)});
+            pg_count: pgOn ? Number(gc.pgSo) : undefined, pg_ok: pgDs.filter(r => gc.pg[r.id]).map(r => r.id)});
       this.gcRes.who = (dsNguoi(this.data.pos, gc).find(x => x.id === gc.nguoi) || {}).name || '';
       this.gc = null;
       this.xoaDemTien();

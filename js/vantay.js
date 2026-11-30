@@ -45,7 +45,14 @@ const VanTay = {
   },
 
   /* Bộ mẫu ở chương trình quầy có khớp với máy chủ không — lệch thì gửi lại. */
-  async dongBo(ep){
+  dongBo(ep){
+    /* Một lần nạp mỗi lúc: bấm "Tải lại" đúng lúc vòng quét đang tự nạp thì
+       hai bên gửi xen kẽ các phần, chương trình quầy nhận lẫn lộn. */
+    if (this._napDo) return this._napDo;
+    this._napDo = this._dongBo(ep).finally(() => { this._napDo = null; });
+    return this._napDo;
+  },
+  async _dongBo(ep){
     if (!ep && Date.now() - this.luc < 60000 && this.tt.ver === this.verMayChu && this.verMayChu) return;
     this.luc = Date.now();
     const v = await API.call('fp_templates', {check: 1});
@@ -53,10 +60,24 @@ const VanTay = {
     if (this.tt.ver === v.version && !ep) return;
     this.veChip('Đang tải mẫu vân tay…');
     const d = await API.call('fp_templates');
-    const than = d.rows.map(r => r[0] + '\t' + r[1] + '\t' + r[2]).join('\n');
-    const r = await this.goi('/nap?v=' + encodeURIComponent(d.version), than, 30000);
+    /* Gửi từng phần 800 mẫu, phần nào cũng kiểm đủ số — gửi một cục 3-4MB
+       mà đứt giữa chừng thì chương trình quầy chỉ nạp được một nửa. */
+    const N = 800;
+    const guiHet = async () => {
+      let r = null;
+      for (let i = 0, phan = 0; phan === 0 || i < d.rows.length; i += N, phan++){
+        const ds = d.rows.slice(i, i + N);
+        const qs = `?phan=${phan}&uu=${d.uu || 0}&v=${encodeURIComponent(d.version)}${i + N >= d.rows.length ? '&xong=1' : ''}`;
+        r = await this.goi('/nap' + qs, ds.map(x => x[0] + '\t' + x[1] + '\t' + x[2]).join('\n'), 30000);
+        if (!r.ok || r.nhan !== ds.length) return null;
+      }
+      return r;
+    };
+    const r = await guiHet() || await guiHet();     /* hỏng thì gửi lại từ đầu một lần */
+    if (!r) throw new Error('Chương trình vân tay nạp thiếu mẫu — mở lại chương trình rồi bấm Tải lại mẫu.');
+    if (r.mau !== d.rows.length) throw new Error(`Chương trình vân tay chỉ nhận ${r.mau}/${d.rows.length} mẫu — bấm Tải lại mẫu.`);
     this.tt.mau = r.mau; this.tt.ver = r.ver; this.verMayChu = d.version;
-    this.tt.active = d.active;
+    this.tt.active = d.active; this.tt.uu = d.uu;
   },
 
   async vong(){
@@ -71,7 +92,15 @@ const VanTay = {
         this.veChip();
         if (this.dung > 0 || !this.tt.may){ await ngu(this.tt.may ? 400 : 5000); if (!this.tt.may) this.tt = null; continue; }
         this.dangQuet = this.goi('/quet', '', 90000);
-        const r = await this.dangQuet;
+        let r = await this.dangQuet;
+        if (r.code === 'tim_tiep'){
+          /* Không phải khách đang tập — tìm tiếp trong khách cũ (vài giây). */
+          this.hop(`<div class="vtkq khong"><div class="vtto">🔎 Đang tìm trong khách cũ…</div>
+            <div class="dim">Không phải khách còn hạn — giữ khách chờ vài giây.</div></div>`, 30000);
+          this.dangQuet = this.goi('/timtiep', '', 90000);
+          r = await this.dangQuet;
+          if (!r.ok) this.dongHop();
+        }
         this.dangQuet = null;
         if (r.ok) await this.khop(r);
         else if (r.code === 'khong_khop') this.khongKhop(r);
@@ -103,7 +132,8 @@ const VanTay = {
     tiengBip(false);
     this.hop(`<div class="vtkq khong">
       <div class="vtto">🖐 Không nhận ra vân tay</div>
-      <div class="dim">Đặt lại ngón tay ngay giữa mặt kính, ấn nhẹ — hoặc tìm khách bằng tên ở tab Hội viên.</div>
+      <div class="dim">${r.chat && r.chat < 50 ? 'Ảnh vân tay bị mờ — lau tay / mặt kính, đặt cả đầu ngón và ấn chặt hơn.'
+        : 'Đặt lại ngón tay ngay giữa mặt kính, ấn chặt — vẫn không được thì tìm khách bằng tên ở tab Hội viên, rồi lấy lại vân tay.'}</div>
     </div>`, 4500);
   },
 

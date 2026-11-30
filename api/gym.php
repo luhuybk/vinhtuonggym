@@ -1332,9 +1332,13 @@ case 'fp_templates': {
                         ORDER BY (m.end_date >= ?) DESC, m.end_date DESC, f.member_id, f.finger');
   $st->execute([shToday()]);
   $ds = array_map(function ($r) { return [(int)$r['member_id'], (int)$r['finger'], $r['fir']]; }, $st->fetchAll());
-  $st = db()->prepare('SELECT COUNT(*) FROM member_fps f JOIN members m ON m.id = f.member_id WHERE m.end_date >= ?');
-  $st->execute([shToday()]);
-  out(['ok' => true, 'version' => $ver, 'active' => (int)$st->fetchColumn(), 'rows' => $ds]);
+  $dem = db()->prepare('SELECT COUNT(*) FROM member_fps f JOIN members m ON m.id = f.member_id WHERE m.end_date >= ?');
+  $dem->execute([shToday()]);
+  $conHan = (int)$dem->fetchColumn();
+  /* Vòng 1 ở máy quầy: khách còn hạn + hết hạn trong 60 ngày (người hay
+     quay lại gia hạn). Không thấy mới tìm tiếp trong khách cũ. */
+  $dem->execute([shAddDays(shToday(), -60)]);
+  out(['ok' => true, 'version' => $ver, 'active' => $conHan, 'uu' => (int)$dem->fetchColumn(), 'rows' => $ds]);
 }
 
 /* Lưu mẫu vân tay vừa lấy ở quầy. Chưa có mẫu ngón đó thì máy quầy tự lưu;
@@ -1887,7 +1891,10 @@ case 'drawer': {
   $u = shRequireUser();
   $d = gDrawer();
   out(['ok' => true, 'drawer' => $d, 'items' => array_slice(gDrawerItems(null, $u), 0, 150),
-       'pigym' => gGoiTrongCa((int)$d['opened_at']),
+       /* Bước đối chiếu piGym lúc chốt ca: tắt từ 30/11 (quán bỏ piGym, quét
+          vân tay ngay trên web). Bật lại: settings pg_check = '1'. */
+       'pg_check' => shSetting('pg_check', '0') === '1',
+       'pigym' => shSetting('pg_check', '0') === '1' ? gGoiTrongCa((int)$d['opened_at']) : [],
        'count_items' => gDoCanDem(), 'shifts' => gCaList(), 'now' => time(),
        'on_duty' => gDangLam(), 'test_until' => gCheDoThu()]);
 }
