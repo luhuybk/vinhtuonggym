@@ -1029,3 +1029,7 @@ details.quayout{margin-top:6px;padding:12px 14px}
 @media (min-width:760px){ .demluoi{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;padding:8px 10px} }
 @media (max-width:899px){ .demthanh{bottom:calc(64px + env(safe-area-inset-bottom))} }
 .doipt{font-size:12px;margin-left:6px;padding:0;white-space:nowrap}
+/* Tab "Đăng ký gần đây": dòng gói vừa mua dưới tên khách. */
+.dkgan{font-size:13px;color:var(--tx2);margin-top:3px;line-height:1.4}
+.dkgan b{font-weight:600;color:var(--tx)}
+.dkgan b.moi{color:var(--ok, #2e9d5b)}

@@ -801,6 +801,12 @@ case 'member_search': {
     }
   }
 
+  /* Đăng ký gần đây: các lượt mua gói tập 7 ngày qua (hôm nay + 6 ngày
+     trước), mới nhất trên đầu — một khách mua 2 lần thì hiện 2 dòng. Bỏ
+     dòng nhập từ piGym. Đang gõ tìm thì như các tab khác: bỏ bộ lọc. */
+  $tuGanDay = strtotime(shAddDays($nay, -6) . ' 00:00:00');
+  $dkGan = "x.kind = 'goi' AND x.method IN ('cash','transfer') AND x.created_at >= ?";
+
   /* Còn nợ = bán ghi nợ − đã trả (như gNo), tính ngay trong câu hỏi. */
   $noSql = "(COALESCE((SELECT SUM(s.total) FROM sales s WHERE s.member_id = members.id AND s.method = 'debt'), 0)
            - COALESCE((SELECT SUM(p.amount) FROM debt_payments p WHERE p.member_id = members.id), 0))";
@@ -826,9 +832,25 @@ case 'member_search': {
   $sql = 'SELECT * FROM members' . ($dk ? ' WHERE ' . implode(' AND ', $dk) : '')
        . ' ORDER BY ' . ($theoLoc ? $thuTu[$loc] . ', ' : $uuTien) . 'name_kd LIMIT ' . ($loc === 'no' ? 500 : 80);
   if (!$theoLoc) { $ts[] = $nay; $ts[] = $nay; }
-  $st = db()->prepare($sql);
-  $st->execute($ts);
-  $rows = array_map('gMemberRow', $st->fetchAll());
+  if ($loc === 'moi' && $q === '') {
+    $st = db()->prepare("SELECT m.*, x.package_name dk_goi, x.price dk_gia, x.method dk_pt, x.created_at dk_at, e.name dk_who,
+                                (SELECT COUNT(*) FROM memberships y WHERE y.member_id = m.id AND y.kind = 'goi' AND y.id <> x.id
+                                   AND (y.start_date < x.start_date OR (y.start_date = x.start_date AND y.id < x.id))
+                                   AND NOT EXISTS (SELECT 1 FROM packages p WHERE p.trial = 1 AND p.kind = 'goi'
+                                                     AND (p.id = y.package_id OR p.name = y.package_name))) dk_truoc
+                           FROM memberships x JOIN members m ON m.id = x.member_id
+                           LEFT JOIN employees e ON e.id = x.employee_id
+                          WHERE $dkGan ORDER BY x.created_at DESC, x.id DESC LIMIT 80");
+    $st->execute([$tuGanDay]);
+    $rows = array_map(function ($r) {
+      return gMemberRow($r) + ['dk' => ['goi' => $r['dk_goi'], 'gia' => (int)$r['dk_gia'], 'pt' => $r['dk_pt'],
+                                        'at' => (int)$r['dk_at'], 'who' => (string)$r['dk_who'], 'moi' => (int)$r['dk_truoc'] === 0]];
+    }, $st->fetchAll());
+  } else {
+    $st = db()->prepare($sql);
+    $st->execute($ts);
+    $rows = array_map('gMemberRow', $st->fetchAll());
+  }
 
   $st = db()->prepare("SELECT COUNT(*) tat_ca,
             SUM(CASE WHEN end_date > ? AND end_date <= ? THEN 1 ELSE 0 END) sap,
@@ -841,10 +863,13 @@ case 'member_search': {
   $dem = array_map('intval', $st->fetch());
   /* Khách đang nợ: bao nhiêu người, tổng bao nhiêu tiền. */
   $no = db()->query("SELECT COUNT(*), COALESCE(SUM(n), 0) FROM (SELECT $noSql n FROM members) WHERE n > 0")->fetch(PDO::FETCH_NUM);
+  $st = db()->prepare("SELECT COUNT(*) FROM memberships x WHERE $dkGan");
+  $st->execute([$tuGanDay]);
+  $dem['moi'] = (int)$st->fetchColumn();
   $dem['no'] = (int)$no[0];
   $dem['no_sum'] = (int)$no[1];
 
-  out(['ok' => true, 'rows' => $rows, 'counts' => $dem, 'today' => $nay]);
+  out(['ok' => true, 'rows' => $rows, 'counts' => $dem, 'today' => $nay, 'dkGan' => $loc === 'moi' && $q === '']);
 }
 
 case 'member_get': {
@@ -1215,14 +1240,42 @@ case 'membership_save': {
   if (!gNgay($end)) out(['ok' => false, 'error' => 'Ngày hết hạn không đúng.'], 400);
   if ($start !== '' && $end <= $start) out(['ok' => false, 'error' => 'Ngày hết hạn phải sau ngày bắt đầu.'], 400);
 
-  db()->prepare('UPDATE memberships SET start_date = ?, end_date = ?, note = ? WHERE id = ?')
-      ->execute([$start, $end, trim((string)inp('note', $r['note'])), $id]);
+  /* Sửa số tiền (dòng khách đóng tiền mặt / chuyển khoản, không phải dòng
+     nhập từ piGym). Dòng thuộc ca CHƯA chốt: két ca này tự tính lại theo số
+     mới. Dòng đã chốt: biên bản chốt giữ số cũ; phần chênh khách đưa / quán
+     trả bằng tiền mặt ngay bây giờ thì ghi một dòng "Thu vào" (âm nếu trả
+     lại) vào két ca đang chạy — không ghi "Chi" vì Chi bị trừ vào lợi nhuận,
+     mà doanh thu gói đã theo số mới rồi. */
+  $giaCu = (int)$r['price'];
+  $gia = $giaCu;
+  if (inp('price') !== null && inp('price') !== '') {
+    $gia = (int)inp('price');
+    if ($gia < 0 || $gia > 100000000) out(['ok' => false, 'error' => 'Số tiền không hợp lệ.'], 400);
+    if ($gia !== $giaCu && ($r['kind'] !== 'goi' || !in_array($r['method'], ['cash', 'transfer'], true)))
+      out(['ok' => false, 'error' => $r['kind'] !== 'goi' ? 'Chỉ sửa số tiền của gói tập.' : 'Dòng này nhập từ danh sách cũ — không sửa số tiền được.'], 400);
+  }
+  $vaoKet = $gia !== $giaCu && $r['close_id'] !== null && inp('chenh') === 'ket';
+
+  $pdo = db();
+  $pdo->exec('BEGIN IMMEDIATE');
+  $pdo->prepare('UPDATE memberships SET start_date = ?, end_date = ?, note = ?, price = ? WHERE id = ?')
+      ->execute([$start, $end, trim((string)inp('note', $r['note'])), $gia, $id]);
+  if ($vaoKet) {
+    $st = $pdo->prepare('SELECT name FROM members WHERE id = ?');
+    $st->execute([(int)$r['member_id']]);
+    $tenKh = (string)$st->fetchColumn();
+    $pdo->prepare("INSERT INTO expenses (employee_id, amount, reason, kind, created_at) VALUES (?,?,?,'thu',?)")
+        ->execute([(int)$u['id'], $gia - $giaCu, mb_substr(($gia > $giaCu ? 'Khách đóng thêm' : 'Trả lại khách')
+                   . " — sửa gói $tenKh (" . ($goi ? $goi['name'] : $r['package_name']) . ')', 0, 200), time()]);
+  }
+  $pdo->exec('COMMIT');
   if ($goi)
     db()->prepare('UPDATE memberships SET package_id = ?, package_name = ?, days = ? WHERE id = ?')
         ->execute([(int)$goi['id'], $goi['name'], (int)$goi['days'], $id]);
   gMemberRefresh((int)$r['member_id']);
   shAudit((int)$u['id'], 'membership_save', "#$id " . ($goi ? "gói {$r['package_name']} → {$goi['name']}, " : '')
-                                        . "{$r['start_date']}→{$r['end_date']} thành {$start}→$end");
+                                        . "{$r['start_date']}→{$r['end_date']} thành {$start}→$end"
+                                        . ($gia !== $giaCu ? ", tiền $giaCu → $gia" . ($r['close_id'] !== null ? ($vaoKet ? ' (chênh vào két)' : ' (không qua két)') : '') : ''));
   out(['ok' => true, 'start_date' => $start, 'end_date' => $end]);
 }
 

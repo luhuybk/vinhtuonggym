@@ -355,7 +355,7 @@ members(d, q, loc, kieu){
            placeholder="${luuY ? 'Tìm trong khách lưu ý' : no ? 'Tìm trong khách đang nợ' : 'Tìm tên, số điện thoại hoặc mã vân tay'}">
     ${kieu ? '' : `<div class="chips dem${q.trim() ? ' an' : ''}" id="memLoc">
       ${chip('sap', 'Sắp hết hạn', c.sap)}${chip('con', 'Còn hạn', c.con)}
-      ${chip('het', 'Hết hạn', c.het)}${chip('chua', 'Chưa có gói', c.chua)}${chip('all', 'Tất cả', c.tat_ca)}
+      ${chip('het', 'Hết hạn', c.het)}${chip('chua', 'Chưa có gói', c.chua)}${chip('moi', 'Đăng ký gần đây', c.moi)}${chip('all', 'Tất cả', c.tat_ca)}
     </div>`}
     <div id="memList">${Views.memRows(d, q, kieu)}</div>
   </div>`;
@@ -370,6 +370,7 @@ memRows(d, q, kieu){
       <p class="muted" style="margin:0 0 12px">${t ? `Không thấy ai khớp “${esc(t)}”.`
         : luuY ? 'Chưa đánh dấu khách nào. Mở hồ sơ, bấm “⚠ Khó” hoặc “Không quét được vân tay”.'
         : no ? 'Không có khách nào đang nợ. 👍'
+        : d.dkGan ? 'Chưa có ai đăng ký gói trong 7 ngày qua.'
         : 'Chưa có ai trong mục này.'}</p>
       ${t && !kieu ? `<button class="btn pri" data-act="memNew">+ Thêm “${esc(t)}” làm hội viên mới</button>` : ''}
     </div>`;
@@ -382,6 +383,9 @@ memRows(d, q, kieu){
         <div class="dim">${[m.phone, m.package_name, m.fp_code ? 'vân tay #' + m.fp_code : '']
                             .filter(Boolean).map(esc).join(' · ') || '&nbsp;'}</div>
         ${luuY && m.note ? `<div class="ghichukh">${esc(m.note)}</div>` : ''}
+        ${m.dk ? `<div class="dkgan"><b class="${m.dk.moi ? 'moi' : ''}">${m.dk.moi ? '🆕 Đăng ký mới' : '🔁 Gia hạn'}</b>
+          · ${esc(m.dk.goi)} · ${dong(m.dk.gia)} ${PT[m.dk.pt] ? '(' + PT[m.dk.pt].toLowerCase() + ')' : ''}
+          · ${ngayGio(m.dk.at)}${m.dk.who ? ' · ' + esc(m.dk.who) : ''}</div>` : ''}
       </div>
       ${no ? `<div class="hh nocot"><b class="am">${dong(m.debt)}</b><i>${m.debt_limit ? 'hạn mức ' + tienK(m.debt_limit) : 'đang nợ'}</i></div>`
       : `<div class="hh ${h.cls}">${m.end_date && !m.hold_to ? `<b>${ngayNgan(congNgay(m.end_date, -1))}</b>` : ''}<i>${h.ngan}</i></div>`}
@@ -412,18 +416,28 @@ member(d, suaId, packs){
       const goi = r.kind === 'goi' ? (packs || []).filter(p => p.kind === 'goi') : [];
       const coGoi = goi.some(p => p.id === r.package_id);
       const sauNo = d.history.some(x => x.id !== r.id && x.start_date && x.start_date >= r.end_date);
+      const suaTien = r.kind === 'goi' && (r.method === 'cash' || r.method === 'transfer');
       return `<div class="item cot msform" data-days="${r.days}">
       <b>${moTa(r).ten}</b>
       ${goi.length ? `<div class="field" style="width:100%;margin-top:8px"><label>Gói tập</label>
         <select id="msGoi">
           ${coGoi ? '' : `<option value="0" data-days="${r.days}" selected>${esc(r.package_name)} (giữ nguyên)</option>`}
-          ${goi.map(p => `<option value="${p.id}" data-days="${p.days}" ${p.id === r.package_id ? 'selected' : ''}>${esc(p.name)} · ${p.days} ngày</option>`).join('')}
+          ${goi.map(p => `<option value="${p.id}" data-days="${p.days}" data-gia="${p.price}" ${p.id === r.package_id ? 'selected' : ''}>${esc(p.name)} · ${p.days} ngày</option>`).join('')}
         </select></div>` : ''}
       <div class="hai" style="width:100%;margin-top:8px">
         <div class="field"><label>Bắt đầu</label><input type="date" id="msStart" value="${esc(r.start_date)}"></div>
         <div class="field"><label>Hết hạn${r.kind === 'goi' ? ' <span class="dim">(tự tính)</span>' : ''}</label><input type="date" id="msEnd" value="${esc(r.end_date)}"></div>
       </div>
-      ${goi.length ? `<p class="dim" style="margin:0 0 8px">Đổi gói không đổi số tiền khách đã đóng${r.price ? ' (' + dong(r.price) + ')' : ''}.${sauNo ? ' ⚠ Khách còn gói nối phía sau — gói đó không tự dời ngày.' : ''}</p>` : ''}
+      ${suaTien ? `<div class="field" style="width:100%"><label>Số tiền khách đóng <span class="dim">(đang ghi ${dong(r.price)} · ${PT[r.method]})</span></label>
+        <div class="otien"><input id="msGia" inputmode="numeric" value="${oTien(r.price)}" data-cu="${r.price}"></div></div>
+        ${r.closed ? `<div class="field" id="msChenhO" style="width:100%" hidden><label>Tiền chênh lệch <b id="msChenhSo"></b></label>
+          <select id="msChenh">
+            <option value="ket">Tiền mặt — đưa / trả ngay tại két ca này</option>
+            <option value="ngoai" ${r.method === 'transfer' ? 'selected' : ''}>Không qua két (chuyển khoản, hoặc chỉ sửa sổ)</option>
+          </select>
+          <p class="dim" style="margin:4px 0 0">Ca bán gói này đã chốt — biên bản chốt giữ số cũ. Chọn tiền mặt thì máy ghi một dòng Thu vào (âm nếu trả lại) ở két ca đang chạy.</p></div>`
+        : `<p class="dim" style="margin:0 0 8px" id="msChenhGoi" hidden>Ca này chưa chốt — két tự tính lại theo số mới (${PT[r.method]}).</p>`}` : ''}
+      ${sauNo ? `<p class="dim" style="margin:0 0 8px">⚠ Khách còn gói nối phía sau — gói đó không tự dời ngày.</p>` : ''}
       <div class="row"><button class="btn pri nho" data-act="msSave" data-id="${r.id}">Lưu</button>
         <button class="btn ghost nho" data-act="msEdit" data-id="0">Thôi</button></div>
     </div>`;
@@ -2176,12 +2190,30 @@ Object.assign(App, {
     const msf = document.querySelector('.msform');
     if (msf){
       const g = document.getElementById('msGoi'), bd = document.getElementById('msStart'), kt = document.getElementById('msEnd');
+      const gia = document.getElementById('msGia');
       const tinh = () => {
         const n = Number(g ? g.selectedOptions[0].dataset.days : msf.dataset.days);
         if (g && bd.value && n > 0) kt.value = congNgay(bd.value, n);
       };
-      if (g) g.addEventListener('change', tinh);
+      /* Có chênh tiền thì hiện chỗ chọn chênh lệch đi đâu. */
+      const chenh = () => {
+        if (!gia) return;
+        const lech = doiTien(gia.value) - Number(gia.dataset.cu);
+        const o = document.getElementById('msChenhO'), so = document.getElementById('msChenhSo'), cg = document.getElementById('msChenhGoi');
+        if (o) o.hidden = !lech;
+        if (so) so.textContent = lech > 0 ? 'khách đóng thêm ' + dong(lech) : 'trả lại khách ' + dong(-lech);
+        if (cg) cg.hidden = !lech;
+      };
+      if (g) g.addEventListener('change', () => {
+        tinh();
+        const gm = Number(g.selectedOptions[0].dataset.gia);
+        if (gia && g.value !== '0' && gm > 0){ gia.value = oTien(gm); chenh(); }
+      });
       bd.addEventListener('change', tinh);
+      if (gia){
+        gia.addEventListener('input', chenh);
+        gia.addEventListener('change', () => { if (gia.value.trim()) gia.value = gia.value.trim() === '0' ? '0' : oTien(doiTien(gia.value)); chenh(); });
+      }
     }
     const af = document.getElementById('anhFile');
     if (af) af.addEventListener('change', () => {
@@ -2965,11 +2997,14 @@ Object.assign(App, {
         this.msSua = id; document.getElementById('view').innerHTML = Views.member(this.data.mem, id, this.data.packs); this.wireMember();
       },
       msSave:  async () => {
-        const g = document.getElementById('msGoi');
+        const g = document.getElementById('msGoi'), gia = document.getElementById('msGia'), ch = document.getElementById('msChenh');
+        if (gia && !gia.value.trim()) return toast('Chưa nhập số tiền', 'bad');
         try{
           await API.call('membership_save', {id, start_date: document.getElementById('msStart').value,
                                              end_date: document.getElementById('msEnd').value,
-                                             package_id: g ? Number(g.value) : 0});
+                                             package_id: g ? Number(g.value) : 0,
+                                             ...(gia ? {price: gia.value.trim() === '0' ? 0 : doiTien(gia.value)} : {}),
+                                             chenh: ch ? ch.value : ''});
           this.msSua = 0; this.data.packs = null; toast('Đã lưu', 'ok'); this.render();
         }catch(e){ toast(e.message, 'bad'); }
       },
