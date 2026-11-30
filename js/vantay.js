@@ -96,6 +96,7 @@ const VanTay = {
            (chương trình quầy nạp vào bộ đệm, nạp xong mới đổi sang bộ mới). */
         if (!this.tt.mau) await this.dongBo(false);
         else this.dongBo(false).catch(e => console.warn('vân tay: nạp mẫu', e.message));
+        NgoaiTuyen.napLai().catch(e => console.warn('mất mạng: tải dữ liệu', e.message));
         loiLienTiep = 0;
         this.veChip();
         if (this.dung > 0 || !this.tt.may){ await ngu(this.tt.may ? 400 : 5000); if (!this.tt.may) this.tt = null; continue; }
@@ -137,13 +138,30 @@ const VanTay = {
     this.cuoi = Object.assign({luc: Date.now()}, r);
     let d;
     const luot = this._luotKhop = (this._luotKhop || 0) + 1;
-    try{ d = await voiHan(API.call('fp_hit', {member_id: r.member_id}), 12000); }
-    catch(e){ return toast('Nhận ra khách #' + r.member_id + ' nhưng ' + e.message.toLowerCase(), 'bad'); }
+    /* Đang biết là mất mạng thì dựng khung ngay từ bản giữ trên máy, khỏi
+       chờ máy chủ; vòng 20 giây sẽ tự dò khi nào có mạng lại. */
+    if (this.matMang) d = await this.khopMatMang(r);
+    else try{ d = await voiHan(API.call('fp_hit', {member_id: r.member_id}), 8000); }
+    catch(e){
+      if (!e.mang) return toast('Nhận ra khách #' + r.member_id + ' nhưng ' + e.message.toLowerCase(), 'bad');
+      this.matMang = true; this.veChip();
+      d = await this.khopMatMang(r);
+    }
+    if (!d) return;
     if (luot !== this._luotKhop) return;     /* đã có người quét sau — khung của người đó quan trọng hơn */
     this.cuoi.ten = d.member.name;
     const h = hanCua(d.member);
     this.themGanDay({id: d.member.id, ten: d.member.name, cls: h.cls, dai: h.ngan, again: d.again, no: d.member.debt});
     this.hienKhach(d, r);
+  },
+
+  async khopMatMang(r){
+    await NgoaiTuyen.batDau();
+    const m = NgoaiTuyen.khach(r.member_id);
+    if (!m){ toast('Nhận ra khách #' + r.member_id + ' — mất mạng, máy chưa có thông tin khách này', 'bad'); return null; }
+    const again = await NgoaiTuyen.ghiTam(r.member_id).catch(() => false);
+    this.veChip();
+    return {member: m, photo: (await NgoaiTuyen.lay('anh', r.member_id).catch(() => '')) || '', again, ngoaiTuyen: true};
   },
 
   khongKhop(r){
@@ -171,7 +189,10 @@ const VanTay = {
       ${m.kind === 'kho' ? '<div class="badge bad" style="margin-top:6px">⚠ Khách khó</div>' : ''}
       ${m.note ? `<div class="dim" style="margin-top:6px">📝 ${esc(m.note)}</div>` : ''}
       <div class="dim" style="margin-top:8px">${d.again ? 'Đã quét lúc nãy — không tính thêm lượt'
+        : d.ngoaiTuyen ? `${conHan ? 'Đã ghi tạm lượt vào' : 'Đã ghi tạm lượt quét (chưa gia hạn)'}`
         : `${conHan ? 'Đã ghi lượt vào' : 'Đã ghi lượt quét (chưa gia hạn)'} · hôm nay ${d.today} lượt`}</div>
+      ${d.ngoaiTuyen ? `<div class="vtmatmang">⚠ Mất mạng — hạn tập theo dữ liệu lúc ${ngayGio(NgoaiTuyen.capNhat)}.
+        Lượt vào tự gửi lên khi có mạng lại.</div>` : ''}
       <div class="row" style="gap:8px;margin-top:12px;justify-content:center">
         <button class="btn ghost nho" data-vt="dong">Đóng</button>
         <button class="btn ${conHan ? '' : 'pri '}nho" data-vt="hoso" data-id="${m.id}">${conHan ? 'Mở hồ sơ' : 'Mở hồ sơ để gia hạn'}</button>
@@ -203,6 +224,8 @@ const VanTay = {
     else { mau = 'ok'; chu = 'Đang xử lý…'; }
     const html = `<div class="vtdau"><span class="vtden ${den}"></span><b class="grow">${chu}</b>
         ${tt && tt.mau ? `<span class="dim">${tt.mau.toLocaleString('vi-VN')} mẫu</span>` : ''}</div>
+      ${this.matMang || NgoaiTuyen.soHang ? `<div class="vtmatmang">${this.matMang ? '⚠ Mất mạng — vẫn quét được, khung khách lấy từ dữ liệu lưu trên máy. ' : ''}${
+        NgoaiTuyen.soHang ? `${NgoaiTuyen.soHang} lượt vào đang chờ gửi lên máy chủ.` : ''}</div>` : ''}
       ${this.ganDay.length ? `<div class="vtgan">${this.ganDay.map(x => `<button class="vtdong" data-vtid="${x.id}"${x.id ? '' : ' disabled'}>
           <span class="dim">${gioPhut(x.luc)}</span> <b>${esc(x.ten)}</b>
           ${x.dai ? `<span class="vtto ${x.cls}">${esc(x.dai)}</span>` : ''}${x.no ? ' <span class="badge warn">nợ</span>' : ''}${x.again ? ' <span class="dim">· quét lại</span>' : ''}
@@ -246,10 +269,11 @@ const VanTay = {
       document.body.appendChild(c);
     }
     const tt = this.tt;
-    c.className = tt && tt.may ? 'ok' : 'bad';
+    c.className = tt && tt.may ? (this.matMang ? 'warn' : 'ok') : 'bad';
     c.textContent = chu || (!tt ? '🖐 Chưa mở chương trình vân tay'
       : !tt.may ? '🖐 Không thấy đầu đọc — kiểm tra dây USB'
-      : `🖐 ${(tt.mau || 0).toLocaleString('vi-VN')} mẫu${this.dung ? ' · đang lấy vân tay' : ''}`);
+      : `🖐 ${(tt.mau || 0).toLocaleString('vi-VN')} mẫu${this.dung ? ' · đang lấy vân tay' : ''}`
+        + (this.matMang ? ' · ⚠ mất mạng' : '') + (NgoaiTuyen.soHang ? ` · ${NgoaiTuyen.soHang} lượt chờ gửi` : ''));
     if (App.tab === 'vanTay' && !chu) App.veVanTay && App.veVanTay();
     this.veKhung();
   },
@@ -289,8 +313,136 @@ const VanTay = {
 
 function ngu(ms){ return new Promise(r => setTimeout(r, ms)); }
 function voiHan(p, ms){
-  return Promise.race([p, new Promise((_, loi) => setTimeout(() => loi(new Error('Máy chủ trả lời chậm, mạng có vấn đề')), ms))]);
+  return Promise.race([p, new Promise((_, loi) => setTimeout(() => {
+    const e = new Error('Máy chủ trả lời chậm, mạng có vấn đề'); e.mang = true; loi(e);
+  }, ms))]);
 }
+
+/* ---------------- chế độ mất mạng ----------------
+   Máy quầy giữ sẵn (IndexedDB của trình duyệt, chỉ trên máy này) tên, hạn,
+   bảo lưu, nợ, ghi chú và ảnh của mọi khách có vân tay — cập nhật 10 phút
+   một lần khi có mạng, ảnh chỉ tải cái mới / đổi. Mất mạng thì khung khách
+   vẫn hiện như thường từ bản này, lượt vào xếp hàng chờ, có mạng lại tự
+   gửi lên máy chủ đúng giờ quét. Chương trình quầy cũng tự lưu bộ mẫu
+   xuống máy (bản 1.5), nên khởi động lại lúc mất mạng vẫn quét được. */
+const NgoaiTuyen = {
+  kh: new Map(),       /* id → hàng thông tin gọn */
+  moc: {},             /* id → mốc giờ ảnh đang giữ */
+  capNhat: 0,          /* giờ máy chủ của lần tải gần nhất */
+  luc: 0, dangTai: false, dangGui: false,
+  soHang: 0,
+  vuaQuet: {},         /* id → giờ quét gần nhất lúc mất mạng (không tính lượt hai trong 30 phút) */
+
+  mo(){
+    if (!this._mo) this._mo = new Promise((ok, loi) => {
+      const r = indexedDB.open('vt-ngoaituyen', 1);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        d.createObjectStore('kv'); d.createObjectStore('anh'); d.createObjectStore('hang', {autoIncrement: true});
+      };
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => loi(r.error);
+    });
+    return this._mo;
+  },
+  async lam(kho, kieu, viec){
+    const d = await this.mo();
+    return new Promise((ok, loi) => {
+      const t = d.transaction(kho, kieu), s = t.objectStore(kho);
+      let kq;
+      const r = viec(s);
+      if (r) r.onsuccess = () => { kq = r.result; };
+      t.oncomplete = () => ok(kq);
+      t.onerror = t.onabort = () => loi(t.error);
+    });
+  },
+  lay(kho, k){ return this.lam(kho, 'readonly', s => s.get(k)); },
+  dat(kho, k, v){ return this.lam(kho, 'readwrite', s => k === undefined ? s.add(v) : s.put(v, k)); },
+  xoa(kho, k){ return this.lam(kho, 'readwrite', s => s.delete(k)); },
+
+  async batDau(){
+    if (this._dau) return this._dau;
+    this._dau = (async () => {
+      const ds = await this.lay('kv', 'ds');
+      if (ds){ this.capNhat = ds.at || 0; for (const r of ds.rows) this.kh.set(r[0], r); }
+      this.moc = (await this.lay('kv', 'moc')) || {};
+      this.soHang = await this.lam('hang', 'readonly', s => s.count());
+    })().catch(e => console.warn('mất mạng: mở kho', e));
+    return this._dau;
+  },
+
+  /* Tải lại thông tin + ảnh mới. Gọi thoải mái, tự giãn 10 phút một lần. */
+  async napLai(ep){
+    await this.batDau();
+    if (this.dangTai || (!ep && Date.now() - this.luc < 10 * 60000)) return;
+    this.dangTai = true;
+    try{
+      const d = await voiHan(API.call('fp_offline'), 30000);
+      this.luc = Date.now();
+      await this.dat('kv', 'ds', {rows: d.rows, at: d.at});
+      this.kh = new Map(d.rows.map(r => [r[0], r]));
+      this.capNhat = d.at;
+      /* Ảnh: chỉ xin cái chưa có / vừa đổi; khách đã xoá ảnh thì bỏ ảnh giữ trên máy. */
+      const can = d.rows.filter(r => r[9] && this.moc[r[0]] !== r[9]).map(r => r[0]);
+      for (const id of Object.keys(this.moc)){
+        const r = this.kh.get(Number(id));
+        if (!r || !r[9]){ delete this.moc[id]; await this.xoa('anh', Number(id)); }
+      }
+      for (let i = 0; i < can.length; i += 100){
+        const a = await voiHan(API.call('fp_offline', {photos: can.slice(i, i + 100)}), 60000);
+        for (const [id, at, anh] of a.photos){ await this.dat('anh', id, anh); this.moc[id] = at; }
+        await this.dat('kv', 'moc', this.moc);
+        await ngu(300);       /* nhường mạng cho việc khác ở quầy */
+      }
+      await this.dat('kv', 'moc', this.moc);
+    }finally{ this.dangTai = false; }
+  },
+
+  /* Khung khách dựng từ bản giữ trên máy. */
+  khach(id){
+    const r = this.kh.get(id);
+    if (!r) return null;
+    const [, name, end, pkg, hf, ht, kind, note, debt] = r;
+    const nay = homNay();
+    return {id, name, end_date: end, package_name: pkg, kind, note, debt, hold_from: hf,
+            hold_to: hf && hf <= nay && nay < ht ? ht : '',
+            left: end ? Math.round((new Date(end + 'T00:00:00') - new Date(nay + 'T00:00:00')) / 86400000) : null};
+  },
+
+  async ghiTam(id){
+    const luc = Math.round(Date.now() / 1000);
+    const lan = (luc - (this.vuaQuet[id] || 0)) < 1800;
+    if (!lan){
+      this.vuaQuet[id] = luc;
+      await this.dat('hang', undefined, {member_id: id, at: luc});
+      this.soHang++;
+    }
+    return lan;
+  },
+
+  /* Có mạng lại: gửi lần lượt các lượt đã ghi tạm, đúng giờ quét. */
+  async guiHang(){
+    await this.batDau();
+    if (this.dangGui || !this.soHang) return;
+    this.dangGui = true;
+    try{
+      const ds = await this.lam('hang', 'readonly', s => s.getAll());
+      const khoa = await this.lam('hang', 'readonly', s => s.getAllKeys());
+      for (let i = 0; i < ds.length; i++){
+        try{ await voiHan(API.call('fp_hit', {member_id: ds[i].member_id, at: ds[i].at}), 12000); }
+        catch(e){ if (e.mang) return; console.warn('mất mạng: bỏ lượt', ds[i], e.message); }
+        await this.xoa('hang', khoa[i]);
+        this.soHang = Math.max(0, this.soHang - 1);
+        VanTay.matMang = false;
+      }
+      if (ds.length) toast(`Đã gửi ${ds.length} lượt vào ghi lúc mất mạng`, 'ok');
+    }finally{
+      this.dangGui = false;
+      this.soHang = await this.lam('hang', 'readonly', s => s.count()).catch(() => this.soHang);
+      VanTay.veChip();
+    }
+  },
+};
 
 /* Máy quầy mở web cả ngày, không ai bấm F5 — có bản web mới thì tự tải lại
    lúc rảnh (không có khung khách, không đang gõ, không đang lấy vân tay). */
@@ -343,3 +495,21 @@ document.addEventListener('click', () => {
 
 /* Tự bật khi vào đúng máy, tự tắt khi đăng xuất. */
 setInterval(() => { if (VanTay.duocDung() && !VanTay.chay) VanTay.vong(); else if (!VanTay.duocDung()) VanTay.veChip(); }, 2000);
+
+/* Mất mạng: 20 giây dò một lần — có mạng lại thì gửi các lượt ghi tạm. */
+setInterval(async () => {
+  if (!VanTay.duocDung()) return;
+  if (VanTay.matMang && !NgoaiTuyen.soHang){
+    try{ await voiHan(API.call('fp_templates', {check: 1}), 8000); VanTay.matMang = false; VanTay.veChip(); }catch(e){}
+    return;
+  }
+  NgoaiTuyen.guiHang().catch(() => {});
+}, 20000);
+
+/* Máy quầy giữ sẵn trang web (sw.js) — khởi động lại máy lúc mất mạng vẫn
+   mở được trang để quét. Chỉ máy có đầu đọc mới bật, điện thoại nhân viên không. */
+setInterval(() => {
+  if (VanTay._sw || !VanTay.duocDung() || !('serviceWorker' in navigator)) return;
+  VanTay._sw = true;
+  navigator.serviceWorker.register('sw.js').catch(e => console.warn('sw', e));
+}, 3000);

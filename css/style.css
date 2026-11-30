@@ -1006,3 +1006,7 @@ details.quayout{margin-top:6px;padding:12px 14px}
 .otien{position:relative}
 .otien input{padding-right:30px}
 .otien::after{content:'đ';position:absolute;right:12px;top:50%;transform:translateY(-50%);color:var(--tx2);font-weight:600;pointer-events:none}
+/* Chế độ mất mạng ở máy quầy */
+.vtmatmang{margin-top:8px;padding:6px 10px;border-radius:8px;font-size:13px;font-weight:600;
+  color:var(--warn);background:color-mix(in srgb, var(--warn) 12%, transparent)}
+#vtChip.warn{color:var(--warn);border-color:var(--warn)}

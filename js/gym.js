@@ -865,6 +865,7 @@ anhVt(d){
             <button class="btn ghost nho" data-act="anhMo">📷 ${coAnh ? 'Chụp lại' : 'Chụp ảnh'}</button>
             <label class="btn ghost nho">🖼 Chọn ảnh<input type="file" id="anhFile" accept="image/*" hidden></label>
             ${coAnh && ql ? '<button class="btn ghost nho" data-act="anhXoa" style="color:var(--bad)">Xoá ảnh</button>' : ''}
+            ${ql && d.photo_old ? '<button class="btn ghost nho" data-act="anhCu" title="Lấy lại ảnh trước khi bị xoá / chụp đè">↩ Lấy lại ảnh cũ</button>' : ''}
           </div>
       </div>
     </div>
@@ -2861,6 +2862,11 @@ Object.assign(App, {
         el.disabled = false; el.textContent = cu;
       },
       anhMo:    () => this.moCamAnh(),
+      anhCu:    async () => {
+        el.disabled = true;
+        try{ await API.call('member_photo_restore', {id: this.memId}); toast('Đã lấy lại ảnh cũ', 'ok'); this.render(); }
+        catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+      },
       anhChup:  () => this.chupAnh(),
       anhThoi:  () => { this.tatCam(); const b = document.getElementById('anhCam'); if (b) b.innerHTML = ''; },
       anhXoa:   async () => {

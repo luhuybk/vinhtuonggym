@@ -57,7 +57,7 @@ put('index.html', coV);
    gốc cũng phải mang ?v= mới — chạy build.js trước mỗi lần commit. */
 if (read('index.html') !== coV) fs.writeFileSync(path.join(dir, 'index.html'), coV);
 
-for (const f of ['css/style.css', ...JS, 'manifest.webmanifest', 'icon.svg']) copy(f);
+for (const f of ['css/style.css', ...JS, 'manifest.webmanifest', 'icon.svg', 'sw.js']) copy(f);
 
 /* Phần máy chủ: mọi thứ trừ config.php và dữ liệu. */
 for (const f of ['index.php', 'lib.php', 'gym.php', 'schema.sql', '.htaccess']) copy('api/' + f);

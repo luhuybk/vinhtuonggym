@@ -553,6 +553,20 @@ CREATE TABLE IF NOT EXISTS member_photos (
   created_at  INTEGER NOT NULL
 );
 
+/* Ảnh cũ: mỗi lần xoá hoặc chụp đè, ảnh trước đó vào đây — lỡ tay thì quản
+   lý bấm "Lấy lại ảnh cũ". Giữ 90 ngày. */
+CREATE TABLE IF NOT EXISTS member_photos_old (
+  id          INTEGER PRIMARY KEY,
+  member_id   INTEGER NOT NULL,
+  photo       TEXT    NOT NULL,
+  source      TEXT    NOT NULL DEFAULT 'app',
+  taken_at    INTEGER NOT NULL DEFAULT 0,
+  why         TEXT    NOT NULL DEFAULT 'doi',   -- doi (chụp đè) | xoa
+  employee_id INTEGER,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pho_old ON member_photos_old(member_id, created_at);
+
 /* Mẫu vân tay SecuGen (SecuBSP, dạng chữ "FIR" — chính là cái piGym lưu).
    Mẫu là con số đã mã hoá của SecuGen, không dựng lại được ảnh ngón tay.
    finger: 0 = ngón thứ nhất (mẫu từ piGym), 1 = ngón thứ hai. */

@@ -70,12 +70,18 @@ const API = {
           data))
       });
     }catch(e){
-      throw new Error('Không có mạng. Kiểm tra wifi rồi thử lại.');
+      const loi = new Error('Không có mạng. Kiểm tra wifi rồi thử lại.');
+      loi.mang = true;      /* máy quầy dựa vào đây để chuyển sang chế độ mất mạng */
+      throw loi;
     }
 
     let j;
     try{ j = await res.json(); }
-    catch(e){ throw new Error('Máy chủ trả về dữ liệu lạ (' + res.status + ').'); }
+    catch(e){
+      const loi = new Error('Máy chủ trả về dữ liệu lạ (' + res.status + ').');
+      if (res.status >= 500 || res.status === 0) loi.mang = true;   /* máy chủ sập / nhà mạng chặn: coi như mất mạng */
+      throw loi;
+    }
 
     /* Hết phiên thì dọn token và đá về màn hình đăng nhập, chứ không để
        người dùng bấm mãi một nút không phản ứng.

@@ -98,6 +98,14 @@ function gAnSo(string $p): string {
 /* ----- ảnh chân dung + vân tay ----- */
 
 /* Ảnh gửi lên phải là data URL JPEG/PNG/WEBP đã thu nhỏ ở máy (~30KB). */
+/* Cất ảnh hiện tại của khách vào thùng ảnh cũ trước khi xoá / chụp đè. */
+function gCatAnhCu(int $mid, string $why, int $uid): void {
+  db()->prepare("INSERT INTO member_photos_old (member_id, photo, source, taken_at, why, employee_id, created_at)
+                 SELECT member_id, photo, source, created_at, ?, ?, ? FROM member_photos WHERE member_id = ?")
+      ->execute([$why, $uid, time(), $mid]);
+  db()->prepare('DELETE FROM member_photos_old WHERE created_at < ?')->execute([time() - 90 * 86400]);
+}
+
 function gAnhHopLe(string $a): bool {
   return strlen($a) <= 600000 && (bool)preg_match('#^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$#', $a);
 }
@@ -868,6 +876,8 @@ case 'member_get': {
   out(['ok' => true, 'member' => gMemberRow($m), 'history' => $ds, 'debt_rows' => $no, 'cards' => $the,
        'photo' => $anh ? $anh['photo'] : '', 'photo_src' => $anh ? $anh['source'] : '',
        'photo_at' => $anh ? (int)$anh['created_at'] : 0, 'fps' => gVanTay($id), 'visits' => $luot,
+       'photo_old' => (function () use ($id) { $st = db()->prepare('SELECT COUNT(*) FROM member_photos_old WHERE member_id = ?');
+                                              $st->execute([$id]); return (int)$st->fetchColumn(); })(),
        'created_at' => (int)$m['created_at'], 'today' => shToday(), 'can_manage' => gLaQuanLy($u)]);
 }
 
@@ -1385,6 +1395,7 @@ case 'member_photo_save': {
   $da = (bool)$st->fetchColumn();
   /* Từ 30/11 nhân viên quầy được chụp lại ảnh (ảnh piGym cũ, mờ, khách đổi
      kiểu tóc…). Mỗi lần đổi đều ghi nhật ký ai đổi; xoá ảnh vẫn chỉ quản lý. */
+  if ($da) gCatAnhCu($mid, 'doi', (int)$u['id']);
   db()->prepare("INSERT OR REPLACE INTO member_photos (member_id, photo, source, employee_id, created_at) VALUES (?,?,'app',?,?)")
       ->execute([$mid, $a, (int)$u['id'], time()]);
   shAudit((int)$u['id'], 'member_photo', ($da ? 'đổi' : 'thêm') . " ảnh #$mid");
@@ -1394,9 +1405,62 @@ case 'member_photo_save': {
 case 'member_photo_del': {
   $u   = shRequireManager();
   $mid = (int)inp('id', 0);
+  gCatAnhCu($mid, 'xoa', (int)$u['id']);
   db()->prepare('DELETE FROM member_photos WHERE member_id = ?')->execute([$mid]);
   shAudit((int)$u['id'], 'member_photo_del', "#$mid");
   out(['ok' => true]);
+}
+
+/* Lấy lại ảnh cũ gần nhất (lỡ xoá / chụp đè ảnh xấu). Ảnh đang có, nếu
+   có, đổi chỗ vào thùng — bấm lần nữa là về lại ảnh vừa rồi. */
+case 'member_photo_restore': {
+  $u   = shRequireManager();
+  $mid = (int)inp('id', 0);
+  $st  = db()->prepare('SELECT * FROM member_photos_old WHERE member_id = ? ORDER BY created_at DESC, id DESC LIMIT 1');
+  $st->execute([$mid]);
+  $cu = $st->fetch();
+  if (!$cu) out(['ok' => false, 'error' => 'Không còn ảnh cũ nào của khách này.'], 404);
+  $pdo = db();
+  $pdo->beginTransaction();
+  gCatAnhCu($mid, 'doi', (int)$u['id']);
+  $pdo->prepare('INSERT OR REPLACE INTO member_photos (member_id, photo, source, employee_id, created_at) VALUES (?,?,?,?,?)')
+      ->execute([$mid, $cu['photo'], $cu['source'], (int)$u['id'], (int)$cu['taken_at'] ?: time()]);
+  $pdo->prepare('DELETE FROM member_photos_old WHERE id = ?')->execute([(int)$cu['id']]);
+  $pdo->commit();
+  shAudit((int)$u['id'], 'member_photo_restore', "#$mid");
+  out(['ok' => true]);
+}
+
+/* Dữ liệu cho chế độ mất mạng ở máy quầy: thông tin gọn của mọi khách có
+   vân tay (tên, hạn, bảo lưu, nợ, ghi chú) + mốc giờ ảnh. Ảnh lấy riêng
+   (photos = [id…], tối đa 120 / lần), máy quầy chỉ xin ảnh mới / đổi. */
+case 'fp_offline': {
+  gVaiQuay();
+  $ids = inp('photos');
+  if (is_array($ids)) {
+    $ids = array_slice(array_values(array_unique(array_map('intval', $ids))), 0, 120);
+    $ra = [];
+    if ($ids) {
+      $st = db()->prepare('SELECT member_id, photo, created_at FROM member_photos WHERE member_id IN ('
+                          . implode(',', array_fill(0, count($ids), '?')) . ')');
+      $st->execute($ids);
+      foreach ($st->fetchAll() as $r) $ra[] = [(int)$r['member_id'], (int)$r['created_at'], $r['photo']];
+    }
+    out(['ok' => true, 'photos' => $ra]);
+  }
+  $no = [];
+  foreach (db()->query("SELECT member_id, SUM(total) t FROM sales WHERE method = 'debt' AND member_id IS NOT NULL GROUP BY member_id") as $r)
+    $no[(int)$r['member_id']] = (int)$r['t'];
+  foreach (db()->query('SELECT member_id, SUM(amount) t FROM debt_payments GROUP BY member_id') as $r)
+    $no[(int)$r['member_id']] = ($no[(int)$r['member_id']] ?? 0) - (int)$r['t'];
+  $ds = [];
+  foreach (db()->query('SELECT m.id, m.name, m.end_date, m.package_name, m.hold_from, m.hold_to, m.kind, m.note,
+                               COALESCE(p.created_at, 0) pa
+                          FROM members m LEFT JOIN member_photos p ON p.member_id = m.id
+                         WHERE m.id IN (SELECT member_id FROM member_fps)') as $r)
+    $ds[] = [(int)$r['id'], $r['name'], $r['end_date'], $r['package_name'], $r['hold_from'], $r['hold_to'],
+             $r['kind'], $r['note'], max(0, $no[(int)$r['id']] ?? 0), (int)$r['pa']];
+  out(['ok' => true, 'rows' => $ds, 'today' => shToday(), 'at' => time()]);
 }
 
 /* Bộ mẫu cho chương trình vân tay ở máy quầy. Xếp khách còn hạn lên đầu,
@@ -1454,12 +1518,18 @@ case 'fp_hit': {
   $st->execute([$mid]);
   $m = $st->fetch();
   if (!$m) out(['ok' => false, 'error' => 'Không tìm thấy hội viên này.'], 404);
-  $st = db()->prepare('SELECT at FROM checkins WHERE member_id = ? AND at > ? ORDER BY at DESC LIMIT 1');
-  $st->execute([$mid, time() - 1800]);
+  /* at: lượt quét lúc mất mạng, máy quầy gửi lại sau — ghi đúng giờ quét
+     (chỉ nhận trong 7 ngày qua, không nhận giờ tương lai). */
+  $luc = (int)inp('at', 0);
+  $sau = $luc > 0;
+  if (!$sau || $luc > time() + 60 || $luc < time() - 7 * 86400) $luc = time();
+  $st = db()->prepare('SELECT at FROM checkins WHERE member_id = ? AND at > ? AND at < ? ORDER BY at DESC LIMIT 1');
+  $st->execute([$mid, $luc - 1800, $luc + 1800]);
   $cu = $st->fetchColumn();
   if ($cu === false && (string)inp('via', 'fp') !== 'thu')
     db()->prepare('INSERT INTO checkins (member_id, day, at, via, employee_id) VALUES (?,?,?,?,?)')
-        ->execute([$mid, shToday(), time(), 'fp', (int)$u['id']]);
+        ->execute([$mid, shToday($luc), $luc, $sau ? 'fp_mat_mang' : 'fp', (int)$u['id']]);
+  if ($sau) out(['ok' => true, 'again' => $cu !== false]);
   $st = db()->prepare('SELECT photo FROM member_photos WHERE member_id = ?');
   $st->execute([$mid]);
   $anh = (string)($st->fetchColumn() ?: '');
