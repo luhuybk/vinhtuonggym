@@ -1150,6 +1150,7 @@ more(){
   ] : [];
   /* Máy quầy không có mật khẩu để đổi — chỉ chủ biết mật khẩu của nó. */
   const quay = API.user.role === 'counter';
+  if (API.user.role === 'owner') muc.push(['saoLuu', '💾', 'Sao lưu dữ liệu']);
   if (!quay) muc.unshift(['luongToi', '💰', 'Lương của tôi']);
   if (!quay) muc.push(['doiMatKhau', '🔑', 'Đổi mật khẩu']);
 

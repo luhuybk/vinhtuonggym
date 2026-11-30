@@ -36,6 +36,22 @@ const API = {
 
   isManager(){ return this.user && (this.user.role === 'manager' || this.user.role === 'owner'); },
 
+  /* Tải một file máy chủ trả thẳng (không phải JSON) — bản sao lưu. */
+  async taiFile(action, data, tenFile){
+    const res = await fetch(this.url, {method: 'POST',
+      headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + this.token},
+      body: JSON.stringify(Object.assign({action}, data))});
+    if (!res.ok || (res.headers.get('Content-Type') || '').includes('json')){
+      let j = {}; try{ j = await res.json(); }catch(e){}
+      throw new Error(j.error || 'Không tải được (' + res.status + ').');
+    }
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url; a.download = tenFile;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  },
+
   /* Gọi một lệnh. Ném lỗi kèm câu tiếng Việt của máy chủ để chỗ gọi chỉ
      việc hiện thẳng lên — máy chủ đã viết sẵn câu cho người đọc rồi. */
   async call(action, data = {}){

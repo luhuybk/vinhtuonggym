@@ -823,3 +823,88 @@ function shAudit(?int $employeeId, string $action, string $detail = ''): void {
                  VALUES (?,?,?,?,?)')
       ->execute([$employeeId, $action, $detail, shClientIp(), time()]);
 }
+
+/* ---------------- sao lưu ---------------- */
+
+/* Mỗi ngày một bản chụp TOÀN BỘ cơ sở dữ liệu (hội viên, gói, két, chấm
+   công, vân tay, ảnh…), nén gzip, cất trong data/saoluu — thư mục đã chặn
+   tải qua web (data/.htaccess). Chủ tải về máy từ màn Thêm → Sao lưu.
+
+   Không phụ thuộc cron: lệnh API đầu tiên sau 2 giờ sáng (thường là lúc
+   mở quán) tự làm, SAU KHI đã trả lời người dùng nên không ai phải chờ.
+   cron.php có cũng gọi luôn cho chắc. */
+function shThuMucSaoLuu(): string {
+  global $DB_FILE;
+  $d = dirname($DB_FILE) . '/saoluu';
+  if (!is_dir($d)) @mkdir($d, 0700, true);
+  return $d;
+}
+
+function shDsSaoLuu(): array {
+  $ds = [];
+  foreach (glob(shThuMucSaoLuu() . '/shifthub-*.sqlite.gz') ?: [] as $f) {
+    if (!preg_match('/^shifthub-(\d{4}-\d{2}-\d{2})(-\d{4})?\.sqlite\.gz$/', basename($f), $m)) continue;
+    $ds[] = ['name' => basename($f), 'date' => $m[1], 'size' => (int)filesize($f), 'at' => (int)filemtime($f)];
+  }
+  usort($ds, function ($a, $b) { return strcmp($b['name'], $a['name']); });
+  return $ds;
+}
+
+/* Giữ: mọi bản trong 7 ngày gần nhất, bản Chủ nhật trong 5 tuần, bản ngày
+   1 hằng tháng trong 6 tháng, và luôn giữ 3 bản mới nhất. Còn lại xoá —
+   mỗi bản cỡ trăm MB (ảnh khách không nén nhỏ được). */
+function shDonSaoLuu(): void {
+  $hom = strtotime(shToday());
+  foreach (shDsSaoLuu() as $i => $b) {
+    $t = strtotime($b['date']);
+    $tuoi = (int)round(($hom - $t) / 86400);
+    $giu = $i < 3 || $tuoi < 7
+        || ((int)date('w', $t) === 0 && $tuoi < 35)
+        || (date('j', $t) === '1' && $tuoi < 186);
+    if (!$giu) @unlink(shThuMucSaoLuu() . '/' . $b['name']);
+  }
+}
+
+/* $ep = true: chủ bấm "Sao lưu ngay". Trả về tên file, hoặc null nếu chưa
+   tới lúc / đang có bản khác chạy. */
+function shSaoLuu(bool $ep = false): ?string {
+  $hom = shToday();
+  if (!$ep && (shSetting('backup_last', '') === $hom || (int)date('G') < 2)) return null;
+  $dir  = shThuMucSaoLuu();
+  $khoa = @fopen($dir . '/.khoa', 'c');
+  if (!$khoa || !flock($khoa, LOCK_EX | LOCK_NB)) return null;
+  @set_time_limit(600);
+  $ten = 'shifthub-' . $hom . ($ep ? '-' . date('Hi') : '') . '.sqlite';
+  $tam = $dir . '/.' . $ten . '.tmp';
+  try {
+    if (!$ep && shSetting('backup_last', '') === $hom) return null;
+    @unlink($tam);
+    try {
+      db()->exec('VACUUM INTO ' . db()->quote($tam));        // SQLite ≥ 3.27: bản chụp nhất quán
+    } catch (Throwable $e) {
+      /* SQLite cũ: giữ khoá ghi trong lúc chép file — không ai ghi chen vào giữa. */
+      global $DB_FILE;
+      db()->exec('BEGIN IMMEDIATE');
+      try { if (!@copy($DB_FILE, $tam)) throw new RuntimeException('không chép được file dữ liệu'); }
+      finally { db()->exec('COMMIT'); }
+    }
+    $gz  = $dir . '/' . $ten . '.gz';
+    $vao = fopen($tam, 'rb');
+    $ra  = gzopen($gz . '.tmp', 'wb6');
+    while (!feof($vao)) gzwrite($ra, (string)fread($vao, 1 << 20));
+    fclose($vao); gzclose($ra);
+    @unlink($tam);
+    if (!@rename($gz . '.tmp', $gz)) throw new RuntimeException('không ghi được bản sao lưu');
+    shSetSetting('backup_last', $hom);
+    shSetSetting('backup_error', '');
+    shDonSaoLuu();
+    return basename($gz);
+  } catch (Throwable $e) {
+    @unlink($tam); @unlink($dir . '/' . $ten . '.gz.tmp');
+    shSetSetting('backup_error', date('d/m H:i') . ' ' . $e->getMessage());
+    if ($ep) throw $e;
+    return null;
+  } finally {
+    flock($khoa, LOCK_UN); fclose($khoa);
+  }
+}

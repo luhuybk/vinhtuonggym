@@ -754,6 +754,30 @@ addon(m, packs, dv){
   </div>`;
 },
 
+/* Sao lưu: danh sách bản đã có, tải về máy, sao lưu ngay. */
+saoLuu(r){
+  const mb = n => (n / 1048576).toLocaleString('vi-VN', {maximumFractionDigits: 1}) + ' MB';
+  const ten = b => `${ngayDep(b.date)}${/-\d{4}\.sqlite/.test(b.name) ? ' · ' + b.name.slice(-14, -12) + ':' + b.name.slice(-12, -10) + ' (bấm tay)' : ''}`;
+  return `<div class="wrap">
+    <button class="lui" data-act="tab" data-id="more">‹ Thêm</button>
+    <h2>Sao lưu dữ liệu</h2>
+    <p class="dim" style="margin:2px 0 12px">Máy chủ tự chụp một bản <b>toàn bộ dữ liệu</b> mỗi ngày (sau 2 giờ sáng, lúc có người mở app đầu tiên).
+      Giữ bản 7 ngày gần nhất, bản Chủ nhật 5 tuần, bản ngày 1 mỗi tháng 6 tháng.
+      Thỉnh thoảng bạn nên <b>tải một bản về máy / Google Drive</b> — phòng cả khi máy chủ gặp sự cố.</p>
+    ${r.error ? `<div class="card" style="border-color:var(--bad)"><b style="color:var(--bad)">Lần sao lưu gần nhất bị lỗi</b>
+      <div class="dim">${esc(r.error)}</div></div>` : ''}
+    <div class="card"><div class="row"><div class="grow"><b>Dữ liệu hiện tại: ${mb(r.db_size)}</b>
+      <div class="dim">${r.last ? 'Bản tự động gần nhất: ' + ngayDep(r.last) : 'Chưa có bản tự động nào'}</div></div>
+      <button class="btn pri nho" data-act="slNgay">💾 Sao lưu ngay</button></div></div>
+    <div class="list">${r.rows.length ? r.rows.map(b => `<div class="item"><div class="grow"><b>${ten(b)}</b>
+        <div class="dim">${mb(b.size)} · tạo lúc ${ngayGio(b.at)}</div></div>
+        <button class="btn ghost nho" data-act="slTai" data-n="${esc(b.name)}">⬇ Tải về</button></div>`).join('')
+      : '<div class="item"><span class="muted">Chưa có bản sao lưu nào.</span></div>'}</div>
+    <p class="dim" style="margin-top:12px">File tải về (.sqlite.gz) chứa hết số điện thoại, ảnh, vân tay khách — cất chỗ riêng, đừng gửi ai.
+      Cần khôi phục thì gửi file cho người sửa app.</p>
+  </div>`;
+},
+
 /* Ảnh chân dung + mẫu vân tay trong hồ sơ. Chưa có ảnh thì ai cũng chụp
    được; có rồi thì chỉ chủ / quản lý đổi (máy chủ cũng chặn). */
 anhVt(d){
@@ -1819,6 +1843,11 @@ Object.assign(App, {
         view.innerHTML = Views.debts(r.rows);
         break;
       }
+      case 'saoLuu': {
+        if (!API.user || API.user.role !== 'owner'){ this.tab = 'more'; return this.render(); }
+        view.innerHTML = Views.saoLuu(await API.call('backup_list'));
+        break;
+      }
       case 'loiLog': {
         if (!API.isManager()){ this.tab = 'members'; return this.renderGym(view); }
         const r = await API.call('loi_log');
@@ -2660,6 +2689,18 @@ Object.assign(App, {
         catch(e){ toast(e.message, 'bad'); }
       },
       memRenew: () => this.batDauGiaHan(this.data.mem.member),
+      slNgay:   async () => {
+        el.disabled = true; el.textContent = 'Đang sao lưu…';
+        try{ const r = await API.call('backup_now'); toast('Đã sao lưu: ' + r.name, 'ok'); }
+        catch(e){ toast(e.message, 'bad'); }
+        this.render();
+      },
+      slTai:    async () => {
+        const cu = el.textContent; el.disabled = true; el.textContent = 'Đang tải…';
+        try{ await API.taiFile('backup_get', {name: el.dataset.n}, el.dataset.n); }
+        catch(e){ toast(e.message, 'bad'); }
+        el.disabled = false; el.textContent = cu;
+      },
       anhMo:    () => this.moCamAnh(),
       anhChup:  () => this.chupAnh(),
       anhThoi:  () => { this.tatCam(); const b = document.getElementById('anhCam'); if (b) b.innerHTML = ''; },

@@ -38,6 +38,18 @@ if (!is_array($req)) out(['ok' => false, 'error' => 'Dữ liệu gửi lên khô
 $action = (string)($req['action'] ?? '');
 function inp(string $k, $default = null) { global $req; return $req[$k] ?? $default; }
 
+/* Sao lưu mỗi ngày: chạy SAU khi đã trả lời xong (out() gọi exit → tới
+   đây), người bấm không phải chờ. shSaoLuu tự bỏ qua nếu hôm nay đã có bản. */
+register_shutdown_function(function () {
+  try {
+    if (shSetting('backup_last', '') === shToday() || (int)date('G') < 2) return;
+    ignore_user_abort(true);
+    if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+    elseif (function_exists('litespeed_finish_request')) litespeed_finish_request();
+    shSaoLuu();
+  } catch (Throwable $e) { /* sao lưu hỏng không được làm hỏng lệnh chính */ }
+});
+
 /* ---------------- các lệnh ---------------- */
 
 switch ($action) {
@@ -1755,6 +1767,46 @@ case 'employee_del': {
   }
   shAudit((int)$u['id'], 'employee_del', "#$id {$e['name']}" . ($xoaHan ? '' : ' (ẩn, còn lịch sử)'));
   out(['ok' => true, 'hard' => $xoaHan]);
+}
+
+/* ===== sao lưu (chỉ CHỦ — trong đó có mọi thứ, kể cả số điện thoại khách) ===== */
+
+case 'backup_list': {
+  $u = shRequireUser();
+  if ($u['role'] !== 'owner') out(['ok' => false, 'error' => 'Chỉ chủ quán xem được sao lưu.'], 403);
+  global $DB_FILE;
+  out(['ok' => true, 'rows' => shDsSaoLuu(), 'last' => shSetting('backup_last', ''),
+       'error' => shSetting('backup_error', ''), 'db_size' => (int)@filesize($DB_FILE),
+       'cron' => (int)shSetting('cron_last_run', '0')]);
+}
+
+case 'backup_now': {
+  $u = shRequireUser();
+  if ($u['role'] !== 'owner') out(['ok' => false, 'error' => 'Chỉ chủ quán làm được.'], 403);
+  try { $ten = shSaoLuu(true); }
+  catch (Throwable $e) { out(['ok' => false, 'error' => 'Sao lưu không được: ' . $e->getMessage()], 500); }
+  if ($ten === null) out(['ok' => false, 'error' => 'Đang có một bản sao lưu chạy — đợi một lát rồi xem lại.'], 409);
+  shAudit((int)$u['id'], 'backup_now', $ten);
+  out(['ok' => true, 'name' => $ten, 'rows' => shDsSaoLuu()]);
+}
+
+/* Tải một bản về máy. Trả thẳng file (không phải JSON). */
+case 'backup_get': {
+  $u = shRequireUser();
+  if ($u['role'] !== 'owner') out(['ok' => false, 'error' => 'Chỉ chủ quán tải được.'], 403);
+  $ten = (string)inp('name', '');
+  $f = shThuMucSaoLuu() . '/' . $ten;
+  if (!preg_match('/^shifthub-\d{4}-\d{2}-\d{2}(-\d{4})?\.sqlite\.gz$/', $ten) || !is_file($f))
+    out(['ok' => false, 'error' => 'Không thấy bản sao lưu này.'], 404);
+  shAudit((int)$u['id'], 'backup_get', $ten);
+  @set_time_limit(600);
+  while (ob_get_level()) ob_end_clean();
+  header('Content-Type: application/gzip');
+  header('Content-Length: ' . filesize($f));
+  header('Content-Disposition: attachment; filename="' . $ten . '"');
+  header('Cache-Control: no-store');
+  readfile($f);
+  exit;
 }
 
 /* Hội viên, quầy bán, chốt ca — để riêng một file cho file này khỏi phình

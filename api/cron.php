@@ -83,6 +83,11 @@ $st = db()->prepare('DELETE FROM audit_log WHERE created_at < ?');
 $st->execute([$now - 365 * 86400]);
 if ($st->rowCount()) $ketQua[] = 'xoá ' . $st->rowCount() . ' dòng nhật ký cũ';
 
+/* ---------------- sao lưu mỗi ngày ---------------- */
+
+$sl = shSaoLuu();
+if ($sl) $ketQua[] = 'sao lưu: ' . $sl;
+
 /* ---------------- xong ---------------- */
 
 shSetSetting('cron_last_run', (string)$now);
