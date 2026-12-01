@@ -317,6 +317,9 @@ gymToday(g){
       ${g.cards ? `<button class="item" data-act="tab" data-id="cards" style="width:100%;text-align:left">
         <span class="grow">🎓 <b style="color:var(--warn)">${g.cards}</b> thẻ HSSV chờ duyệt</span><span class="dim">›</span>
       </button>` : ''}
+      ${g.fp_cho ? `<button class="item" data-act="tab" data-id="fpOld" style="width:100%;text-align:left">
+        <span class="grow">🖐 <b style="color:var(--warn)">${g.fp_cho}</b> lần máy quầy lấy lại vân tay chờ xem</span><span class="dim">›</span>
+      </button>` : ''}
       <button class="item" data-act="cdMo" style="width:100%;text-align:left">
         <span class="grow">Lịch sử chốt ca — đăng ký, bán hàng của từng ca</span>
         <span class="dim">›</span>
@@ -640,6 +643,37 @@ cards(d){
   </div>`;
 },
 
+/* ---------------- vân tay lấy lại (chủ) ---------------- */
+fpOld(d){
+  const LY = {lay_lai: 'lấy lại', xoa: 'xoá', khoi_phuc: 'thay khi khôi phục'};
+  const mauCu = o => `mẫu cũ ${o.source === 'pigym' ? 'từ piGym' : 'lấy ở quầy'}${o.taken_at ? ' ' + ngayGio(o.taken_at) : ''}${o.taken_who ? ' · ' + esc(o.taken_who) : ''}`;
+  return `<div class="wrap">
+    <button class="lui" data-act="tab" data-id="more">‹ Thêm</button>
+    <h2>Vân tay lấy lại</h2>
+    <p class="dim" style="margin:2px 0 14px">Máy quầy được lấy lại vân tay cho khách tối đa vài lần mỗi ngày (hôm nay còn ${d.left} lượt).
+      Mẫu cũ không mất — nằm ở đây 90 ngày. Thấy đúng thì bấm <b>Đã xem</b>; thấy lấy bừa thì <b>Khôi phục mẫu cũ</b>,
+      máy quầy tự nạp lại trong vài phút.</p>
+    ${d.pending.length ? d.pending.map(o => `<div class="card fpcu">
+        <div class="row" style="gap:12px;align-items:flex-start">
+          ${o.photo ? `<img class="fpcuanh" src="${esc(o.photo)}" alt="">` : '<div class="fpcuanh trong">🙂</div>'}
+          <div class="grow"><b>${esc(o.member)}</b> <button class="lienket" data-act="memOpen" data-id="${o.member_id}">hồ sơ ›</button>
+            <div>🖐 Ngón ${o.finger + 1} · <b>${esc(o.who || '?')}</b> lấy lại lúc ${ngayGio(o.created_at)}</div>
+            <div class="dim">${mauCu(o)}${o.now_at ? '' : ' · ngón này hiện không còn mẫu'}</div></div>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn ghost nho" data-act="fpKhoiPhuc" data-id="${o.id}" style="color:var(--bad)">↩ Khôi phục mẫu cũ</button>
+          <button class="btn pri grow" data-act="fpDaXem" data-id="${o.id}">✓ Đã xem, giữ mẫu mới</button></div>
+      </div>`).join('')
+    : '<div class="card trong"><p class="muted" style="margin:0">Không có lần lấy lại nào chờ xem.</p></div>'}
+    ${d.done.length ? `<h3 class="muc">30 ngày qua</h3><div class="list">${d.done.map(o => `<div class="item">
+        <div class="grow"><b>${esc(o.member)}</b> · ngón ${o.finger + 1}
+          ${o.status === 'restored' ? '<span class="badge warn">đã khôi phục</span>' : `<span class="badge">${LY[o.why] || o.why}</span>`}
+          <div class="dim">${esc(o.who || '?')} ${LY[o.why] || ''} ${ngayGio(o.created_at)}${o.reviewer ? ` · ${o.status === 'restored' ? 'khôi phục' : 'xem'}: ${esc(o.reviewer)}${o.reviewed_at ? ' ' + ngayGio(o.reviewed_at) : ''}` : ''}</div></div>
+        ${o.status !== 'restored' ? `<button class="btn ghost nho" data-act="fpKhoiPhuc" data-id="${o.id}">↩ Khôi phục</button>` : ''}
+      </div>`).join('')}</div>` : ''}
+  </div>`;
+},
+
 /* ---------------- hội viên: thêm / sửa thông tin ---------------- */
 memberEdit(m, dup){
   const moi = !m.id;
@@ -838,18 +872,24 @@ saoLuu(r){
 },
 
 /* Nút lấy vân tay — chỉ hiện ở máy có chương trình vân tay đang chạy.
-   Chưa có mẫu thì ai cũng lấy được; lấy lại (đè mẫu cũ) chỉ chủ / quản lý. */
+   Chưa có mẫu thì ai cũng lấy được. Lấy lại (đè mẫu cũ): chủ / quản lý thoải
+   mái; máy quầy có giới hạn mỗi ngày, mẫu cũ vào thùng chờ quản lý xem. */
 nutVanTay(d){
   const ql = d.can_manage, fp = d.fps || [];
   const co = n => fp.some(f => f.finger === n);
   if (!VanTay.duocDung()) return '';
   if (!VanTay.san()) return '<div class="dim" style="margin-top:4px">Lấy vân tay: mở chương trình vân tay ở máy quầy</div>';
+  const con = ql ? 99 : (d.fp_retake_left || 0);
+  const layLai = n => con > 0 ? `<button class="btn ghost nho" data-act="fpLay" data-f="${n}" data-lai="1">🖐 Lấy lại ngón ${n + 1}</button>` : '';
   const nut = [];
   if (!co(0)) nut.push('<button class="btn pri nho" data-act="fpLay" data-f="0">🖐 Lấy vân tay</button>');
-  else if (ql) nut.push('<button class="btn ghost nho" data-act="fpLay" data-f="0">🖐 Lấy lại ngón 1</button>');
+  else nut.push(layLai(0));
   if (co(0) && !co(1)) nut.push('<button class="btn ghost nho" data-act="fpLay" data-f="1">➕ Thêm ngón 2</button>');
-  else if (co(1) && ql) nut.push('<button class="btn ghost nho" data-act="fpLay" data-f="1">🖐 Lấy lại ngón 2</button>');
-  return nut.length ? `<div class="row nutanh">${nut.join('')}</div>` : '';
+  else if (co(1)) nut.push(layLai(1));
+  const ghi = !ql && fp.length ? `<div class="dim" style="margin-top:4px">${con > 0
+      ? `Lấy lại vân tay: còn ${con} lượt hôm nay · mẫu cũ được giữ, quản lý sẽ xem lại.`
+      : 'Hết lượt lấy lại vân tay hôm nay — nhờ chủ / quản lý.'}</div>` : '';
+  return (nut.some(Boolean) ? `<div class="row nutanh">${nut.join('')}</div>` : '') + ghi;
 },
 
 /* Màn "Máy vân tay": chương trình quầy có chạy không, bao nhiêu mẫu,
@@ -2032,6 +2072,11 @@ Object.assign(App, {
         view.innerHTML = Views.cards(await API.call('card_list'));
         break;
       }
+      case 'fpOld': {
+        if (!API.isManager()){ this.tab = 'members'; return this.renderGym(view); }
+        view.innerHTML = Views.fpOld(await API.call('fp_old_list'));
+        break;
+      }
       case 'memImport':
         view.innerHTML = Views.memImport(this.data.imp, this.pg);
         if (this._impText) document.getElementById('impText').value = this._impText;
@@ -2909,6 +2954,7 @@ Object.assign(App, {
       fpLay:    async () => {
         const ngon = Number(el.dataset.f);
         const cu = el.textContent;
+        if (el.dataset.lai && !API.isManager() && !this.hoiLai(el, `Lấy lại ngón ${ngon + 1}? Bấm lần nữa`, cu)) return;
         el.disabled = true; el.textContent = 'Đặt tay theo hướng dẫn trên màn hình…';
         try{
           await VanTay.lay(this.memId, ngon, buoc => {
@@ -3139,6 +3185,17 @@ Object.assign(App, {
       },
       noBoChon: () => { this.posNo = null; this.veGio(); this.timKhachNo(''); },
       /* duyệt thẻ HSSV */
+      fpDaXem: async () => {
+        el.disabled = true;
+        try{ await API.call('fp_old_review', {id, act: 'ok'}); this.render(); }
+        catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+      },
+      fpKhoiPhuc: async () => {
+        if (!this.hoiLai(el, 'Khôi phục mẫu cũ? Bấm lần nữa', el.textContent)) return;
+        el.disabled = true;
+        try{ await API.call('fp_old_review', {id, act: 'restore'}); toast('Đã khôi phục mẫu vân tay cũ — máy quầy tự nạp lại', 'ok'); this.render(); }
+        catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+      },
       tdDuyet: async () => {
         const the = el.closest('.thehs');
         const thang = the.querySelector('.tdHan').value;          /* YYYY-MM */

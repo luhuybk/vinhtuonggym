@@ -1138,6 +1138,7 @@ more(){
     ['closeDay',  '🗂', 'Lịch sử chốt ca theo ngày'],
     ['debts',     '📒', 'Công nợ khách'],
     ['cards',     '🎓', 'Duyệt thẻ HSSV'],
+    ['fpOld',     '🖐', 'Vân tay lấy lại (ai lấy, khôi phục)'],
     ['loiLog',    '🩺', 'Lỗi máy chủ (để báo người sửa)'],
     ['goods',     '🥤', 'Hàng hoá & tồn kho'],
     ['packs',     '🎫', 'Gói tập & dịch vụ'],

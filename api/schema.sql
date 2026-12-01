@@ -567,6 +567,28 @@ CREATE TABLE IF NOT EXISTS member_photos_old (
 );
 CREATE INDEX IF NOT EXISTS idx_pho_old ON member_photos_old(member_id, created_at);
 
+/* Thùng mẫu vân tay cũ: mỗi lần mẫu bị lấy lại (đè) hoặc xoá, mẫu cũ chuyển
+   vào đây 90 ngày — quản lý khôi phục được. Máy quầy lấy lại thì status ''
+   (chờ quản lý xem ở màn "Vân tay lấy lại"); quản lý tự làm thì 'ok' luôn.
+   why: lay_lai | xoa | khoi_phuc (mẫu bị thay bởi lần khôi phục). */
+CREATE TABLE IF NOT EXISTS member_fps_old (
+  id          INTEGER PRIMARY KEY,
+  member_id   INTEGER NOT NULL,
+  finger      INTEGER NOT NULL DEFAULT 0,
+  fir         TEXT    NOT NULL,
+  source      TEXT    NOT NULL DEFAULT 'app',
+  taken_by    INTEGER,                         -- ai lấy mẫu cũ này
+  taken_at    INTEGER NOT NULL DEFAULT 0,
+  why         TEXT    NOT NULL DEFAULT 'lay_lai',
+  by_staff    INTEGER NOT NULL DEFAULT 0,      -- 1 = máy quầy làm (tính vào giới hạn mỗi ngày)
+  employee_id INTEGER,                         -- ai thay / xoá
+  created_at  INTEGER NOT NULL,
+  status      TEXT    NOT NULL DEFAULT '',     -- '' chờ xem | ok | restored
+  reviewed_by INTEGER,
+  reviewed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_fps_old ON member_fps_old(status, created_at);
+
 /* Mẫu vân tay SecuGen (SecuBSP, dạng chữ "FIR" — chính là cái piGym lưu).
    Mẫu là con số đã mã hoá của SecuGen, không dựng lại được ảnh ngón tay.
    finger: 0 = ngón thứ nhất (mẫu từ piGym), 1 = ngón thứ hai. */

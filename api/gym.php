@@ -106,6 +106,26 @@ function gCatAnhCu(int $mid, string $why, int $uid): void {
   db()->prepare('DELETE FROM member_photos_old WHERE created_at < ?')->execute([time() - 90 * 86400]);
 }
 
+/* Chuyển mẫu vân tay (member, ngón) đang dùng vào thùng trước khi đè / xoá. */
+function gCatVanTayCu(int $mid, int $ngon, string $why, array $u, string $status): void {
+  $staff = gLaQuanLy($u) ? 0 : 1;
+  db()->prepare("INSERT INTO member_fps_old (member_id, finger, fir, source, taken_by, taken_at, why, by_staff, employee_id, created_at, status)
+                 SELECT member_id, finger, fir, source, employee_id, created_at, ?, ?, ?, ?, ? FROM member_fps WHERE member_id = ? AND finger = ?")
+      ->execute([$why, $staff, (int)$u['id'], time(), $status, $mid, $ngon]);
+  db()->prepare("DELETE FROM member_fps_old WHERE created_at < ? AND status <> ''")->execute([time() - 90 * 86400]);
+}
+
+/* Máy quầy được lấy lại (đè) bao nhiêu mẫu vân tay mỗi ngày — chặn chuyện
+   phá hàng loạt. Quá số này thì nhờ chủ / quản lý. Đổi bằng settings
+   'fp_retake_limit'. */
+function gLuotLayLaiCon(): int {
+  $gh = db()->query("SELECT value FROM settings WHERE key = 'fp_retake_limit'")->fetchColumn();
+  $gh = $gh === false ? 3 : max(0, (int)$gh);
+  $st = db()->prepare("SELECT COUNT(*) FROM member_fps_old WHERE why = 'lay_lai' AND by_staff = 1 AND created_at >= ?");
+  $st->execute([strtotime(shToday() . ' 00:00:00')]);
+  return max(0, $gh - (int)$st->fetchColumn());
+}
+
 function gAnhHopLe(string $a): bool {
   return strlen($a) <= 600000 && (bool)preg_match('#^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$#', $a);
 }
@@ -933,6 +953,7 @@ case 'member_get': {
   out(['ok' => true, 'member' => gMemberRow($m), 'history' => $ds, 'luot_that' => gSoLuotThat($id), 'debt_rows' => $no, 'cards' => $the,
        'photo' => $anh ? $anh['photo'] : '', 'photo_src' => $anh ? $anh['source'] : '',
        'photo_at' => $anh ? (int)$anh['created_at'] : 0, 'fps' => gVanTay($id), 'visits' => $luot,
+       'fp_retake_left' => gLaQuanLy($u) ? null : gLuotLayLaiCon(),
        'photo_old' => (function () use ($id) { $st = db()->prepare('SELECT COUNT(*) FROM member_photos_old WHERE member_id = ?');
                                               $st->execute([$id]); return (int)$st->fetchColumn(); })(),
        'created_at' => (int)$m['created_at'], 'today' => shToday(), 'can_manage' => gLaQuanLy($u)]);
@@ -1633,13 +1654,22 @@ case 'member_fp_save': {
   $st = db()->prepare('SELECT 1 FROM member_fps WHERE member_id = ? AND finger = ?');
   $st->execute([$mid, $ngon]);
   $da = (bool)$st->fetchColumn();
-  if ($da && !gLaQuanLy($u))
-    out(['ok' => false, 'code' => 'locked', 'error' => 'Ngón này đã có mẫu — nhờ chủ / quản lý lấy lại.'], 403);
-  db()->prepare("INSERT OR REPLACE INTO member_fps (member_id, finger, fir, source, employee_id, created_at) VALUES (?,?,?,'app',?,?)")
+  /* Lấy lại (đè mẫu cũ): máy quầy làm được nhưng có giới hạn mỗi ngày; mẫu
+     cũ không mất mà vào thùng, quản lý xem ở màn "Vân tay lấy lại" và khôi
+     phục nếu bị lấy bừa. Lấy vân tay người khác đè vào thì chương trình quầy
+     đã chặn trước (vân tay trùng hồ sơ khác). */
+  $ql = gLaQuanLy($u);
+  if ($da && !$ql && gLuotLayLaiCon() <= 0)
+    out(['ok' => false, 'code' => 'het_luot', 'error' => 'Máy quầy đã dùng hết lượt lấy lại vân tay hôm nay — nhờ chủ / quản lý lấy lại.'], 403);
+  $pdo = db();
+  $pdo->beginTransaction();
+  if ($da) gCatVanTayCu($mid, $ngon, 'lay_lai', $u, $ql ? 'ok' : '');
+  $pdo->prepare("INSERT OR REPLACE INTO member_fps (member_id, finger, fir, source, employee_id, created_at) VALUES (?,?,?,'app',?,?)")
       ->execute([$mid, $ngon, $fir, (int)$u['id'], time()]);
-  db()->prepare("UPDATE members SET no_fp = 0 WHERE id = ?")->execute([$mid]);
+  $pdo->prepare("UPDATE members SET no_fp = 0 WHERE id = ?")->execute([$mid]);
+  $pdo->commit();
   shAudit((int)$u['id'], 'member_fp_save', ($da ? 'lấy lại' : 'thêm') . " vân tay #$mid ngón $ngon");
-  out(['ok' => true, 'fps' => gVanTay($mid), 'version' => gFpVersion()]);
+  out(['ok' => true, 'fps' => gVanTay($mid), 'version' => gFpVersion(), 'fp_retake_left' => $ql ? null : gLuotLayLaiCon()]);
 }
 
 /* Khách vừa quét vân tay ở quầy: ghi lượt vào (quét lại trong 30 phút chỉ
@@ -1689,9 +1719,62 @@ case 'member_fp_del': {
   $u   = shRequireManager();
   $mid = (int)inp('id', 0);
   $ngon = (int)inp('finger', 0);
+  gCatVanTayCu($mid, $ngon, 'xoa', $u, 'ok');
   db()->prepare('DELETE FROM member_fps WHERE member_id = ? AND finger = ?')->execute([$mid, $ngon]);
   shAudit((int)$u['id'], 'member_fp_del', "#$mid ngón $ngon");
   out(['ok' => true, 'fps' => gVanTay($mid)]);
+}
+
+/* Màn "Vân tay lấy lại" (chủ / quản lý): các lần máy quầy lấy lại vân tay
+   chờ xem, và lịch sử thùng mẫu cũ 30 ngày. */
+case 'fp_old_list': {
+  shRequireManager();
+  $cot = "o.id, o.member_id, o.finger, o.source, o.taken_at, o.why, o.by_staff, o.created_at, o.status, o.reviewed_at,
+          m.name member, m.phone, m.end_date, e.name who, t.name taken_who, r.name reviewer,
+          (SELECT f.created_at FROM member_fps f WHERE f.member_id = o.member_id AND f.finger = o.finger) now_at";
+  $tu  = 'FROM member_fps_old o JOIN members m ON m.id = o.member_id
+          LEFT JOIN employees e ON e.id = o.employee_id LEFT JOIN employees t ON t.id = o.taken_by
+          LEFT JOIN employees r ON r.id = o.reviewed_by';
+  $sua = function ($r) {
+    foreach (['id', 'member_id', 'finger', 'taken_at', 'by_staff', 'created_at', 'reviewed_at', 'now_at'] as $k)
+      $r[$k] = $r[$k] === null ? null : (int)$r[$k];
+    $r['phone'] = gXemDuSo() ? $r['phone'] : gAnSo((string)$r['phone']);
+    return $r;
+  };
+  $cho = array_map($sua, db()->query("SELECT $cot, (SELECT photo FROM member_photos p WHERE p.member_id = o.member_id) photo
+                                        $tu WHERE o.status = '' ORDER BY o.id")->fetchAll());
+  $xong = array_map($sua, db()->query("SELECT $cot $tu WHERE o.status <> '' AND o.created_at >= " . (time() - 30 * 86400)
+                                     . ' ORDER BY COALESCE(o.reviewed_at, o.created_at) DESC LIMIT 60')->fetchAll());
+  out(['ok' => true, 'pending' => $cho, 'done' => $xong, 'left' => gLuotLayLaiCon()]);
+}
+
+/* Xem xong một lần lấy lại: 'ok' = giữ mẫu mới; 'restore' = đưa mẫu cũ về
+   dùng lại (mẫu đang dùng chuyển vào thùng, khôi phục ngược được). */
+case 'fp_old_review': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT * FROM member_fps_old WHERE id = ?');
+  $st->execute([$id]);
+  $o = $st->fetch();
+  if (!$o) out(['ok' => false, 'error' => 'Không tìm thấy mẫu này (có thể đã quá 90 ngày).'], 404);
+  $mid = (int)$o['member_id']; $ngon = (int)$o['finger'];
+  $pdo = db();
+  $pdo->beginTransaction();
+  if (inp('act') === 'restore') {
+    if ($o['status'] === 'restored') { $pdo->rollBack(); out(['ok' => false, 'error' => 'Mẫu này đã được khôi phục rồi.'], 409); }
+    gCatVanTayCu($mid, $ngon, 'khoi_phuc', $u, 'ok');
+    $pdo->prepare('INSERT OR REPLACE INTO member_fps (member_id, finger, fir, source, employee_id, created_at) VALUES (?,?,?,?,?,?)')
+        ->execute([$mid, $ngon, $o['fir'], $o['source'], $o['taken_by'], (int)$o['taken_at'] ?: time()]);
+    $pdo->prepare("UPDATE member_fps_old SET status = 'restored', reviewed_by = ?, reviewed_at = ? WHERE id = ?")
+        ->execute([(int)$u['id'], time(), $id]);
+    $pdo->commit();
+    shAudit((int)$u['id'], 'fp_restore', "#$mid ngón $ngon (thùng #$id)");
+    out(['ok' => true, 'version' => gFpVersion()]);
+  }
+  $pdo->prepare("UPDATE member_fps_old SET status = 'ok', reviewed_by = ?, reviewed_at = ? WHERE id = ? AND status = ''")
+      ->execute([(int)$u['id'], time(), $id]);
+  $pdo->commit();
+  out(['ok' => true]);
 }
 
 /* Gói tập + hàng hoá từ piGym, đi cùng file nhập khách. Chạy đúng MỘT lần
@@ -2623,6 +2706,7 @@ case 'gym_today': {
     'expiring'=> $so('SELECT COUNT(*) FROM members WHERE end_date > ? AND end_date <= ?', [$nay, shAddDays($nay, 5)]),
     'drawer'  => gDrawer(),
     'cards'   => (int)db()->query("SELECT COUNT(*) FROM member_cards WHERE status = 'pending'")->fetchColumn(),
+    'fp_cho'  => (int)db()->query("SELECT COUNT(*) FROM member_fps_old WHERE status = ''")->fetchColumn(),
   ]);
 }
 
