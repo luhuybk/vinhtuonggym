@@ -120,6 +120,7 @@ const VanTay = {
         if (r.code !== 'cho') this.dangLam = '';
         /* Không chờ máy chủ ghi lượt: quét người kế tiếp ngay (giờ cao điểm). */
         if (r.ok) this.khop(r);
+        else if (r.code === 'mo_ho') this.moHo(r);
         else if (r.code === 'khong_khop') this.khongKhop(r);
         else if (r.code === 'khong_may'){ this.tt.may = false; this.veChip(); await ngu(5000); this.tt = null; }
         else if (r.code === 'loi') await ngu(1500);
@@ -136,6 +137,13 @@ const VanTay = {
   },
 
   async khop(r){
+    /* Khách vừa quét còn để tay trên mặt kính: đầu đọc chụp lại đúng người đó
+       lần nữa ngay sau. Trong 8 giây thì bỏ qua — không bật lại khung của họ
+       đè lên khi khách kế tiếp đang đứng chờ (nhìn như "quét B ra A"). */
+    if (!r.chon && this.cuoi && this.cuoi.member_id === r.member_id && Date.now() - this.cuoi.luc < 8000){
+      this.cuoi.luc = Date.now();
+      return;
+    }
     this.cuoi = Object.assign({luc: Date.now()}, r);
     let d;
     const luot = this._luotKhop = (this._luotKhop || 0) + 1;
@@ -163,6 +171,34 @@ const VanTay = {
     const again = await NgoaiTuyen.ghiTam(r.member_id).catch(() => false);
     this.veChip();
     return {member: m, photo: (await NgoaiTuyen.lay('anh', r.member_id).catch(() => '')) || '', again, ngoaiTuyen: true};
+  },
+
+  /* Chương trình quầy (1.7+) thấy vân tay giống từ 2 khách trở lên, so kỹ
+     lại vẫn không tách được: không đoán bừa — hiện các khách đó để lễ tân
+     nhìn mặt bấm đúng người, hoặc cho khách quét lại. */
+  async moHo(r){
+    this.cuoi = Object.assign({luc: Date.now(), ten: ''}, r);
+    tiengBip(false);
+    const ds = (r.ung || []).slice(0, 4);
+    await NgoaiTuyen.batDau().catch(() => {});
+    const the = await Promise.all(ds.map(async id => {
+      let m = NgoaiTuyen.khach(id);
+      let anh = (await NgoaiTuyen.lay('anh', id).catch(() => '')) || '';
+      /* Máy chưa có bản giữ của khách này: hỏi máy chủ (mất mạng thì thôi). */
+      if (!m || !anh) try{
+        const g = await voiHan(API.call('member_get', {id}), 3000);
+        m = m || g.member; anh = anh || g.photo || '';
+      }catch(e){}
+      return `<button class="vtchon" data-vt="chon" data-id="${id}">
+        ${anh ? `<img src="${esc(anh)}" alt="">` : '<span class="trong">🙂</span>'}
+        <b>${esc(m ? m.name : 'Khách #' + id)}</b></button>`;
+    }));
+    this.hop(`<div class="vtkq khong">
+      <div class="vtto">🤔 Vân tay giống ${ds.length} khách</div>
+      <div class="dim">Nhìn mặt khách rồi bấm đúng người — hoặc bấm Đóng và cho khách quét lại.</div>
+      <div class="vtchonds">${the.join('')}</div>
+      <div class="row" style="justify-content:center;margin-top:10px"><button class="btn ghost nho" data-vt="dong">Đóng</button></div>
+    </div>`, 30000);
   },
 
   khongKhop(r){
@@ -245,6 +281,9 @@ const VanTay = {
       o.addEventListener('click', e => {
         const b = e.target.closest('[data-vt]');
         if (e.target === o || (b && b.dataset.vt === 'dong')) return this.dongHop();
+        if (b && b.dataset.vt === 'chon'){
+          return this.khop({ok: true, member_id: Number(b.dataset.id), chon: true});
+        }
         if (b && b.dataset.vt === 'hoso'){
           this.dongHop();
           App.memId = Number(b.dataset.id); App.msSua = 0;

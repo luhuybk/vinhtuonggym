@@ -122,8 +122,11 @@ function caGanNhat(shifts, moc){
 }
 
 /* Nút nhỏ "đổi sang CK / TM" cho gói vừa bán bấm nhầm cách trả. */
+/* Công tắc 2 ô Tiền mặt | Chuyển khoản: ô sáng là cách đang ghi, bấm ô kia
+   là đổi luôn (nhầm thì bấm lại ô cũ). */
 const nutDoiPt = (duoc, id, pt) => duoc
-  ? `<button class="lienket doipt" data-act="msPt" data-id="${id}" data-m="${pt === 'cash' ? 'transfer' : 'cash'}">⇄ đổi sang ${pt === 'cash' ? 'chuyển khoản' : 'tiền mặt'}</button>` : '';
+  ? `<span class="ptgat">${[['cash', '💵 Tiền mặt'], ['transfer', '🏦 Chuyển khoản']].map(([m, ten]) =>
+      `<button type="button" class="${pt === m ? 'on' : ''}" ${pt === m ? 'disabled' : `data-act="msPt" data-id="${id}" data-m="${m}"`}>${ten}</button>`).join('')}</span>` : '';
 
 const lechTien = (n, gon) => n === 0 ? `<span class="badge on">${gon ? 'khớp' : 'Khớp ✓'}</span>`
   : n < 0 ? `<span class="badge bad">${gon ? 'thiếu ' + tienK(-n) : 'Thiếu ' + dong(-n)}</span>`
@@ -2986,11 +2989,10 @@ Object.assign(App, {
         this.go('addon');
       },
       msPt:    async () => {
-        if (!this.hoiLai(el, `Đổi sang ${el.dataset.m === 'cash' ? 'tiền mặt' : 'chuyển khoản'}? Bấm lần nữa`, el.textContent)) return;
-        el.disabled = true;
+        el.closest('.ptgat').querySelectorAll('button').forEach(b => b.disabled = true);
         try{ await API.call('membership_method', {id, method: el.dataset.m});
              toast(`Đã đổi sang ${el.dataset.m === 'cash' ? 'tiền mặt' : 'chuyển khoản'} — két tính lại theo`, 'ok'); this.render(); }
-        catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+        catch(e){ toast(e.message, 'bad'); this.render(); }
       },
       msEdit:  async () => {
         if (id) try{ await this.layGoi(); }catch(e){}
