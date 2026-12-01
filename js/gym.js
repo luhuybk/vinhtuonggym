@@ -1841,6 +1841,22 @@ closeDay(d){
       <div class="stat"><div class="n">${tienK(tChi)}</div><div class="l">Chi từ két</div></div>
       <div class="stat"><div class="n">${tienK(nop)}</div><div class="l">Rút mang về</div></div>
     </div>` : ''}
+    ${tat.length ? (() => {
+      /* Tổng chuyển khoản cả ngày: một dòng to để đối chiếu app ngân hàng,
+         bấm mở ra từng khoản (giờ, khách, ai thu). */
+      const ck = d.ck || [], tong = ck.reduce((s, x) => s + x.amount, 0);
+      const theo = t => ck.filter(x => x.type === t).reduce((s, x) => s + x.amount, 0);
+      const tach = [['goi', 'gói tập'], ['sale', 'bán hàng'], ['no', 'trả nợ']].filter(([t]) => theo(t)).map(([t, ten]) => ten + ' ' + dong(theo(t)));
+      return `<details class="card cktong">
+        <summary><span class="grow"><b>🏦 Tổng chuyển khoản cả ngày</b>
+          <span class="dim">${ck.length ? ck.length + ' khoản' + (tach.length ? ' · ' + tach.join(' · ') : '') : 'không có khoản nào'}${mo ? ' · tính cả ca đang mở' : ''}</span></span>
+          <b class="ckso">${dong(tong)}</b></summary>
+        ${ck.length ? `<div class="ckds">${ck.map(x => `<button class="ctdong" ${x.member_id ? `data-act="memOpen" data-id="${x.member_id}"` : 'disabled'}>
+            <span class="grow">${x.member ? '<b>' + esc(x.member) + '</b> · ' : ''}${esc(x.type === 'sale' ? (x.what || 'bán hàng') : x.what)}
+              <i>${gioPhut(x.at)} · ${esc(x.who)}</i></span><span class="tienkh">${dong(x.amount)}</span></button>`).join('')}</div>
+          <p class="dim" style="margin:8px 0 0">Bấm để xem từng khoản — so với lịch sử app ngân hàng hôm đó.</p>` : ''}
+      </details>`;
+    })() : ''}
     ${d.staff.length ? `<div class="card ailam"><b>👤 Ai đi làm</b>${d.staff.map(x => `<span>${esc(x.name)}
         <i>${gioPhut(x.in)}–${x.out ? gioPhut(x.out) : 'đang làm'}</i></span>`).join('')}</div>` : ''}
     ${d.closes.map(the).join('')}

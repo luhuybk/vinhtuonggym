@@ -2605,8 +2605,39 @@ case 'close_day': {
     return ['name' => $r['name'], 'in' => (int)$r['clock_in_at'], 'out' => $r['clock_out_at'] === null ? null : (int)$r['clock_out_at']];
   }, $st->fetchAll());
 
+  /* Mọi khoản CHUYỂN KHOẢN của các ca trong ngày (+ ca đang mở nếu là hôm
+     nay) — để quản lý đối chiếu với app ngân hàng cuối ngày. Lấy theo dòng
+     hiện tại: lễ tân / quản lý đổi tiền mặt ↔ chuyển khoản sau khi chốt thì
+     tổng này đã theo cách mới. */
+  $ids = array_map(function ($c) { return (int)$c['id']; }, $ca);
+  $dk = [];
+  if ($ids) $dk[] = 'close_id IN (' . implode(',', $ids) . ')';
+  if ($mo) $dk[] = 'close_id IS NULL';
+  $ck = [];
+  if ($dk) {
+    $w = '(' . implode(' OR ', $dk) . ')';
+    $wS = str_replace('close_id', 's.close_id', $w); $wM = str_replace('close_id', 'm.close_id', $w); $wP = str_replace('close_id', 'p.close_id', $w);
+    $rows = $pdo->query("SELECT 'sale' t, s.total amount, s.created_at at, e.name who, mb.name member, s.member_id,
+                                (SELECT GROUP_CONCAT(name || ' ×' || qty, ', ') FROM sale_items WHERE sale_id = s.id) what
+                           FROM sales s LEFT JOIN employees e ON e.id = s.employee_id LEFT JOIN members mb ON mb.id = s.member_id
+                          WHERE s.method = 'transfer' AND $wS
+                         UNION ALL
+                         SELECT 'goi', m.price, m.created_at, e.name, mb.name, m.member_id, m.package_name
+                           FROM memberships m JOIN members mb ON mb.id = m.member_id LEFT JOIN employees e ON e.id = m.employee_id
+                          WHERE m.method = 'transfer' AND m.price > 0 AND $wM
+                         UNION ALL
+                         SELECT 'no', p.amount, p.created_at, e.name, mb.name, p.member_id, 'trả nợ'
+                           FROM debt_payments p JOIN members mb ON mb.id = p.member_id LEFT JOIN employees e ON e.id = p.employee_id
+                          WHERE p.method = 'transfer' AND $wP
+                         ORDER BY at")->fetchAll();
+    $ck = array_map(function ($r) {
+      return ['type' => $r['t'], 'amount' => (int)$r['amount'], 'at' => (int)$r['at'], 'who' => (string)$r['who'],
+              'member' => (string)$r['member'], 'member_id' => (int)$r['member_id'], 'what' => (string)$r['what']];
+    }, $rows);
+  }
+
   $lay = function (string $sql) use ($pdo, $ngay) { $st = $pdo->prepare($sql); $st->execute([$ngay]); return $st->fetchColumn() ?: null; };
-  out(['ok' => true, 'date' => $ngay, 'today' => shToday(), 'closes' => $ca, 'open' => $mo, 'free' => $mienPhi, 'staff' => $lam,
+  out(['ok' => true, 'date' => $ngay, 'today' => shToday(), 'closes' => $ca, 'open' => $mo, 'free' => $mienPhi, 'staff' => $lam, 'ck' => $ck,
        'prev' => $lay('SELECT MAX(work_date) FROM shift_closes WHERE work_date < ?'),
        'next' => $lay('SELECT MIN(work_date) FROM shift_closes WHERE work_date > ?')]);
 }
