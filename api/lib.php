@@ -714,6 +714,44 @@ function shWeekLocked($week) {
    Dùng chung cho cả lệnh xem lưới lẫn lệnh xếp tự động — nếu hai bên tự
    tính lấy, chỉ cần lệch một điều kiện là máy báo "đủ người" trong khi
    màn hình quản lý vẫn đỏ, và không ai hiểu bên nào đúng. */
+/* Giới hạn số buổi mỗi người mỗi tuần (tính mọi bộ phận). Mặc định 3–4:
+   quán 4 nhân viên, 14 buổi / tuần → 2 người 4 buổi, 2 người 3 buổi, tuần
+   sau đổi lại. 0 = không giới hạn. */
+function shGioiHanCa(): array {
+  return [max(0, (int)shSetting('sched_min', '3')), max(0, (int)shSetting('sched_max', '4'))];
+}
+
+/* Số buổi của từng người: tuần đang xem, tuần trước, cả tháng (tháng chứa
+   thứ Năm của tuần) đã xếp, và số lần chấm công trong tháng đó. */
+function shSoBuoi($week) {
+  $het   = shAddDays($week, 6);
+  $thang = substr(shAddDays($week, 3), 0, 7);
+  $dem = function (string $sql, array $ts) {
+    $st = db()->prepare($sql); $st->execute($ts);
+    $kq = [];
+    foreach ($st->fetchAll(PDO::FETCH_NUM) as $r) $kq[(int)$r[0]] = (int)$r[1];
+    return $kq;
+  };
+  $tuan  = $dem('SELECT employee_id, COUNT(*) FROM assignments WHERE work_date BETWEEN ? AND ? GROUP BY employee_id', [$week, $het]);
+  $truoc = $dem('SELECT employee_id, COUNT(*) FROM assignments WHERE work_date BETWEEN ? AND ? GROUP BY employee_id',
+                [shAddDays($week, -7), shAddDays($week, -1)]);
+  $mth   = $dem("SELECT employee_id, COUNT(*) FROM assignments WHERE substr(work_date, 1, 7) = ? GROUP BY employee_id", [$thang]);
+  $lam   = $dem("SELECT employee_id, COUNT(*) FROM attendance WHERE substr(work_date, 1, 7) = ? GROUP BY employee_id", [$thang]);
+  $ranh  = $dem('SELECT employee_id, COUNT(DISTINCT work_date || shift_id) FROM availability WHERE work_date BETWEEN ? AND ? GROUP BY employee_id',
+                [$week, $het]);
+  $ds = [];
+  foreach (db()->query("SELECT id, name, role FROM employees WHERE active = 1 AND role <> 'counter' ORDER BY name")->fetchAll() as $e) {
+    $id = (int)$e['id'];
+    $r = ['id' => $id, 'name' => $e['name'], 'week' => $tuan[$id] ?? 0, 'prev' => $truoc[$id] ?? 0,
+          'month' => $mth[$id] ?? 0, 'worked' => $lam[$id] ?? 0, 'free' => $ranh[$id] ?? 0];
+    /* Chủ không đứng ca thì khỏi hiện cho rối. */
+    if ($e['role'] === 'owner' && !$r['week'] && !$r['month'] && !$r['free'] && !$r['worked']) continue;
+    $ds[] = $r;
+  }
+  [$min, $max] = shGioiHanCa();
+  return ['rows' => $ds, 'month' => $thang, 'min' => $min, 'max' => $max];
+}
+
 function shScheduleData($week) {
   $het    = shAddDays($week, 6);
   $shifts = db()->query('SELECT * FROM shifts WHERE active = 1 ORDER BY sort')->fetchAll();
@@ -797,6 +835,7 @@ function shScheduleData($week) {
     'departments' => $depts,
     'slots'       => $slots,
     'published'   => shWeekLocked($week),
+    'counts'      => shSoBuoi($week),
   ];
 }
 

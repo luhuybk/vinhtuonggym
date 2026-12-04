@@ -428,6 +428,7 @@ const App = {
     if (act === 'csvEmp') return this.downloadEmpCsv();
     if (act === 'assign' || act === 'unassign') return this.doAssign(el, act === 'unassign');
     if (act === 'auto')      return this.doAuto();
+    if (act === 'limSave')   return this.luuGioiHan(el);
     if (act === 'publish')   return this.doPublish(true);
     if (act === 'unpublish') return this.doPublish(false);
     if (act === 'getShopPos')   return this.getShopPos();
@@ -712,6 +713,14 @@ const App = {
     }
   },
 
+  async luuGioiHan(el){
+    const min = Number(document.getElementById('limMin').value || 0);
+    const max = Number(document.getElementById('limMax').value || 0);
+    el.disabled = true;
+    try{ await API.call('sched_limits_save', {min, max}); toast('Đã lưu giới hạn buổi mỗi tuần', 'ok'); await this.render(); }
+    catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+  },
+
   async doAuto(){
     if (this.busy) return;
     this.busy = true;
@@ -720,10 +729,12 @@ const App = {
       const r = await API.call('assign_auto', {week: this.week});
       /* Nói thẳng cả phần máy không làm được. Báo "đã xếp xong" trong khi
          còn ô trống thì quản lý tin là xong, tới hôm đó mới vỡ. */
-      toast(r.short.length
-        ? `Đã xếp ${r.added} chỗ, còn ${r.short.length} ô không ai đăng ký rảnh`
-        : `Đã xếp ${r.added} chỗ, tuần này đủ người`,
-        r.short.length ? 'warn' : 'ok');
+      const duBuoi = r.short.filter(x => x.ly_do === 'du_buoi').length;
+      const parts = [`Đã xếp ${r.added} chỗ`];
+      if (r.short.length) parts.push(`còn ${r.short.length} ô trống` + (duBuoi ? ` (${duBuoi} ô vì người rảnh đã đủ số buổi tối đa)` : ''));
+      if ((r.under || []).length) parts.push('chưa đủ buổi tối thiểu: ' + r.under.map(x => `${x.name} ${x.week} buổi (rảnh ${x.free})`).join(', '));
+      if (!r.short.length && !(r.under || []).length) parts.push('tuần này đủ người');
+      toast(parts.join(' · '), r.short.length || (r.under || []).length ? 'warn' : 'ok');
       await this.render();
     }catch(e){
       toast(e.message, 'bad');

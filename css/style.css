@@ -1050,3 +1050,9 @@ details.quayout{margin-top:6px;padding:12px 14px}
 .cktong summary .dim{display:block;font-size:12px;margin-top:2px}
 .cktong .ckso{font-size:22px;font-weight:700;color:var(--acc);font-variant-numeric:tabular-nums;white-space:nowrap}
 .cktong .ckds{margin-top:10px;border-top:1px solid var(--line);padding-top:6px}
+/* Xếp ca: bảng số buổi mỗi người. */
+.sobuoitbl{width:100%;border-collapse:collapse;font-size:14px}
+.sobuoitbl th{text-align:left;font-size:12px;font-weight:600;color:var(--tx2);padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+.sobuoitbl td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
+.sobuoi .gioihan{margin-top:10px}
+.sobuoi .gioihan summary{cursor:pointer}

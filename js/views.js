@@ -1026,6 +1026,36 @@ scheduleGrid(d, ngayXem){
   return d.departments.map(bang).join('');
 },
 
+/* Bảng số buổi mỗi người: tuần này (so với giới hạn tối thiểu–tối đa),
+   tuần trước, cả tháng đã xếp + số lần chấm công thật trong tháng. */
+soBuoi(c){
+  if (!c || !c.rows) return '';
+  const thang = Number(c.month.slice(5, 7));
+  const mau = n => (c.min && n < c.min) ? 'bad' : (c.max && n > c.max) ? 'warn' : 'on';
+  return `<div class="card sobuoi">
+    <div class="row" style="margin-bottom:8px"><b class="grow">📊 Số buổi mỗi người</b>
+      <span class="dim">${c.min || c.max ? `mỗi tuần ${c.min || 0}–${c.max || '∞'} buổi` : 'chưa đặt giới hạn'}</span></div>
+    <div class="tblwrap"><table class="sobuoitbl">
+      <thead><tr><th>Nhân viên</th><th>Tuần này</th><th>Tuần trước</th><th>Tháng ${thang}</th><th>Chấm công T${thang}</th></tr></thead>
+      <tbody>${c.rows.map(r => `<tr>
+        <td><b>${esc(r.name)}</b>${r.free ? ` <span class="dim">· rảnh ${r.free}</span>` : ' <span class="dim">· chưa đăng ký</span>'}</td>
+        <td><span class="badge ${mau(r.week)}">${r.week}</span></td>
+        <td>${r.prev}</td>
+        <td><b>${r.month}</b> buổi</td>
+        <td>${r.worked}</td></tr>`).join('')}</tbody>
+    </table></div>
+    <details class="gioihan"><summary class="dim">⚙ Giới hạn số buổi mỗi tuần</summary>
+      <div class="row" style="gap:8px;margin-top:8px;align-items:flex-end;flex-wrap:wrap">
+        <div class="field" style="margin:0"><label>Tối thiểu</label><input id="limMin" type="number" min="0" max="14" value="${c.min}" style="width:80px"></div>
+        <div class="field" style="margin:0"><label>Tối đa</label><input id="limMax" type="number" min="0" max="14" value="${c.max}" style="width:80px"></div>
+        <button class="btn pri nho" data-act="limSave">Lưu</button>
+      </div>
+      <p class="dim" style="margin:6px 0 0">Máy xếp giúp ưu tiên người chưa đủ tối thiểu, không xếp quá tối đa;
+        ai tuần trước làm nhiều hơn thì tuần này nhường — tự xoay vòng 3 / 4 buổi. Để 0 là không giới hạn.</p>
+    </details>
+  </div>`;
+},
+
 schedule(d, ngayXem){
   const tenCa = {}; d.shifts.forEach(s => tenCa[s.id] = s.name);
 
@@ -1108,6 +1138,8 @@ schedule(d, ngayXem){
     </div>
 
     ${Views.dangKyStatus(d.submits)}
+
+    ${Views.soBuoi(d.counts)}
 
     ${thieu.length && !d.published
       ? `<button class="btn" data-act="auto" style="margin-bottom:12px">
