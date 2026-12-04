@@ -1028,21 +1028,41 @@ scheduleGrid(d, ngayXem){
 
 /* Bảng số buổi mỗi người: tuần này (so với giới hạn tối thiểu–tối đa),
    tuần trước, cả tháng đã xếp + số lần chấm công thật trong tháng. */
-soBuoi(c){
+soBuoi(c, d){
   if (!c || !c.rows) return '';
   const thang = Number(c.month.slice(5, 7));
   const mau = n => (c.min && n < c.min) ? 'bad' : (c.max && n > c.max) ? 'warn' : 'on';
+  /* Ai đang đứng buổi nào (mọi bộ phận) — để tô buổi đăng ký nào đã được xếp. */
+  const xep = {};
+  (d ? d.slots : []).forEach(s => s.assigned.forEach(n => { xep[n.id + '|' + s.date + '|' + s.shift_id] = true; }));
+  const tenCa = {}; (d ? d.shifts : []).forEach(s => tenCa[s.id] = s.name);
+  const thu = {}; (d ? d.days : []).forEach(n => thu[n.date] = n.label.replace('Thứ ', 'T').replace('Chủ nhật', 'CN'));
+  const nhan = k => { const [dt, sid] = k.split('|'); return `${thu[dt] || dt.slice(8) + '/' + dt.slice(5, 7)} ${tenCa[sid] || ''}`; };
+  const mo = App.sbMo || {};
+  const chiTiet = r => {
+    const dk = r.dk || [];
+    const tay = Object.keys(xep).filter(k => k.startsWith(r.id + '|')).map(k => k.slice(k.indexOf('|') + 1))
+                  .filter(k => !dk.includes(k)).sort();
+    return `<tr class="sbct"${mo[r.id] ? '' : ' hidden'}><td colspan="5">
+      ${dk.length ? `<div class="dim" style="margin-bottom:4px">Đăng ký rảnh ${dk.length} buổi
+          · <span class="sbx on">tô xanh</span> = đã được xếp</div>
+        <div class="sbchips">${dk.map(k => `<span class="sbx${xep[r.id + '|' + k] ? ' on' : ''}">${esc(nhan(k))}</span>`).join('')}</div>`
+        : '<div class="dim">Chưa đăng ký buổi rảnh nào tuần này.</div>'}
+      ${tay.length ? `<div class="dim" style="margin:6px 0 4px">Xếp ngoài đăng ký:</div>
+        <div class="sbchips">${tay.map(k => `<span class="sbx tay">${esc(nhan(k))}</span>`).join('')}</div>` : ''}
+    </td></tr>`;
+  };
   return `<div class="card sobuoi">
     <div class="row" style="margin-bottom:8px"><b class="grow">📊 Số buổi mỗi người</b>
       <span class="dim">${c.min || c.max ? `mỗi tuần ${c.min || 0}–${c.max || '∞'} buổi` : 'chưa đặt giới hạn'}</span></div>
     <div class="tblwrap"><table class="sobuoitbl">
-      <thead><tr><th>Nhân viên</th><th>Tuần này</th><th>Tuần trước</th><th>Tháng ${thang}</th><th>Chấm công T${thang}</th></tr></thead>
-      <tbody>${c.rows.map(r => `<tr>
-        <td><b>${esc(r.name)}</b>${r.free ? ` <span class="dim">· rảnh ${r.free}</span>` : ' <span class="dim">· chưa đăng ký</span>'}</td>
+      <thead><tr><th>Nhân viên <span class="dim">(bấm để xem buổi đăng ký)</span></th><th>Tuần này</th><th>Tuần trước</th><th>Tháng ${thang}</th><th>Chấm công T${thang}</th></tr></thead>
+      <tbody>${c.rows.map(r => `<tr class="sbdong" data-act="sbMo" data-id="${r.id}">
+        <td><span class="sbmui">${mo[r.id] ? '▾' : '▸'}</span> <b>${esc(r.name)}</b>${r.free ? ` <span class="dim">· rảnh ${r.free}</span>` : ' <span class="dim">· chưa đăng ký</span>'}</td>
         <td><span class="badge ${mau(r.week)}">${r.week}</span></td>
         <td>${r.prev}</td>
         <td><b>${r.month}</b> buổi</td>
-        <td>${r.worked}</td></tr>`).join('')}</tbody>
+        <td>${r.worked}</td></tr>${chiTiet(r)}`).join('')}</tbody>
     </table></div>
     <details class="gioihan"><summary class="dim">⚙ Giới hạn số buổi mỗi tuần</summary>
       <div class="row" style="gap:8px;margin-top:8px;align-items:flex-end;flex-wrap:wrap">
@@ -1050,7 +1070,8 @@ soBuoi(c){
         <div class="field" style="margin:0"><label>Tối đa</label><input id="limMax" type="number" min="0" max="14" value="${c.max}" style="width:80px"></div>
         <button class="btn pri nho" data-act="limSave">Lưu</button>
       </div>
-      <p class="dim" style="margin:6px 0 0">Máy xếp giúp ưu tiên người chưa đủ tối thiểu, không xếp quá tối đa;
+      <p class="dim" style="margin:6px 0 0">Máy xếp giúp lo cho ai cũng đủ tối thiểu trước (người rảnh ít được ưu tiên,
+        người rảnh nhiều dời sang ô khác để nhường), rồi mới lấp phần còn lại, không ai quá tối đa;
         ai tuần trước làm nhiều hơn thì tuần này nhường — tự xoay vòng 3 / 4 buổi. Để 0 là không giới hạn.</p>
     </details>
   </div>`;
@@ -1063,6 +1084,7 @@ schedule(d, ngayXem){
      quản lý cần trả lời khi mở màn hình này. */
   const thieu = d.slots.filter(s => s.assigned.length < s.min_staff);
   const ketNguoi = thieu.filter(s => s.available.length === 0);
+  const coCa = d.slots.some(s => s.assigned.length);
 
   const chip = d.days.map(n => {
     const t = d.slots.filter(s => s.date === n.date && s.assigned.length < s.min_staff).length;
@@ -1139,12 +1161,13 @@ schedule(d, ngayXem){
 
     ${Views.dangKyStatus(d.submits)}
 
-    ${Views.soBuoi(d.counts)}
+    ${Views.soBuoi(d.counts, d)}
 
-    ${thieu.length && !d.published
-      ? `<button class="btn" data-act="auto" style="margin-bottom:12px">
-           Máy xếp giúp những ô còn trống</button>`
-      : ''}
+    ${!d.published ? `<div class="row xepnut" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      ${thieu.length ? `<button class="btn" data-act="auto">Máy xếp giúp những ô còn trống</button>` : ''}
+      ${coCa ? `<button class="btn" data-act="autoLai">🔄 Xoá hết &amp; xếp lại</button>
+                <button class="btn nho" data-act="xoaTuan">🗑 Xoá hết ca tuần này</button>` : ''}
+    </div>` : ''}
 
     ${Views.scheduleGrid(d, ngayXem)}
 

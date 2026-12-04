@@ -739,11 +739,18 @@ function shSoBuoi($week) {
   $lam   = $dem("SELECT employee_id, COUNT(*) FROM attendance WHERE substr(work_date, 1, 7) = ? GROUP BY employee_id", [$thang]);
   $ranh  = $dem('SELECT employee_id, COUNT(DISTINCT work_date || shift_id) FROM availability WHERE work_date BETWEEN ? AND ? GROUP BY employee_id',
                 [$week, $het]);
+  /* Từng buổi mỗi người đã đăng ký rảnh — để quản lý bấm vào tên là thấy. */
+  $dk = [];
+  $st = db()->prepare('SELECT DISTINCT employee_id, work_date, shift_id FROM availability
+                        WHERE work_date BETWEEN ? AND ? ORDER BY work_date, shift_id');
+  $st->execute([$week, $het]);
+  foreach ($st->fetchAll(PDO::FETCH_NUM) as $r) $dk[(int)$r[0]][] = $r[1] . '|' . (int)$r[2];
   $ds = [];
   foreach (db()->query("SELECT id, name, role FROM employees WHERE active = 1 AND role <> 'counter' ORDER BY name")->fetchAll() as $e) {
     $id = (int)$e['id'];
     $r = ['id' => $id, 'name' => $e['name'], 'week' => $tuan[$id] ?? 0, 'prev' => $truoc[$id] ?? 0,
-          'month' => $mth[$id] ?? 0, 'worked' => $lam[$id] ?? 0, 'free' => $ranh[$id] ?? 0];
+          'month' => $mth[$id] ?? 0, 'worked' => $lam[$id] ?? 0, 'free' => $ranh[$id] ?? 0,
+          'dk' => $dk[$id] ?? []];
     /* Chủ không đứng ca thì khỏi hiện cho rối. */
     if ($e['role'] === 'owner' && !$r['week'] && !$r['month'] && !$r['free'] && !$r['worked']) continue;
     $ds[] = $r;

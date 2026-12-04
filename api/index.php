@@ -871,17 +871,13 @@ case 'assign': {
   out(['ok' => true, 'status' => $trangThai]);
 }
 
-/* Xếp giúp những ô còn thiếu.
-
-   Quán dưới 15 người thì cách tham lam là đủ tốt, cộng thêm giới hạn số buổi
-   mỗi người mỗi tuần (Cài đặt ở màn Xếp ca, mặc định 3–4):
-   - ô nào ít người rảnh thì xếp trước (để dành người linh hoạt cho ô sau);
-   - trong số người rảnh: ai CHƯA ĐỦ số buổi tối thiểu lên trước, rồi ai ít
-     buổi tuần này, rồi ai tuần trước làm ít hơn (tuần trước 4 thì tuần này
-     nhường — tự xoay vòng 3 / 4), rồi ai ít buổi trong tháng;
-   - không xếp ai quá số buổi tối đa;
-   - xếp xong, ai còn dưới tối thiểu thì đổi cho họ một ô MÁY VỪA XẾP của
-     người đang dư (ô quản lý tự xếp thì không đụng). */
+/* Xếp giúp những ô còn thiếu, theo giới hạn số buổi mỗi người mỗi tuần
+   (chỉnh ở màn Xếp ca, mặc định 3–4):
+   1) trước hết lo cho AI CŨNG ĐỦ tối thiểu — người rảnh ít được ưu tiên, và
+      máy được quyền dời người rảnh nhiều sang ô khác để nhường chỗ;
+   2) rồi mới lấp phần còn lại, không ai quá tối đa; ai ít ca hơn, tuần trước
+      làm ít hơn, tháng này ít hơn thì được thêm trước — tự xoay vòng 3 / 4.
+   Ô quản lý đã xếp tay thì giữ nguyên (trừ khi bấm "Xoá & xếp lại"). */
 case 'assign_auto': {
   $u    = shRequireManager();
   $week = shWeekStart((string)inp('week', ''));
@@ -890,87 +886,120 @@ case 'assign_auto': {
   if (shWeekLocked($week))
     out(['ok' => false, 'error' => 'Tuần này đã chốt rồi.'], 409);
 
+  db()->beginTransaction();
+  /* "Xoá & xếp lại": bỏ hết ca của tuần rồi xếp từ đầu. Tuần đang chốt đã
+     bị chặn ở trên; tuần đã "mở lại để sửa" thì xoá được như nút ✕. */
+  $xoa = 0;
+  if (inp('reset', 0)) {
+    $d = db()->prepare("DELETE FROM assignments WHERE work_date BETWEEN ? AND ?");
+    $d->execute([$week, $het]);
+    $xoa = $d->rowCount();
+  }
+
   /* Dựng lại bức tranh hiện tại bằng chính hàm mà lệnh schedule dùng, để
      hai bên không bao giờ hiểu khác nhau về "ô này còn thiếu mấy người". */
   $luoi = shScheduleData($week);
   [$toiThieu, $toiDa] = shGioiHanCa();
-  $truoc = []; $thang = []; $ten = [];
-  foreach ($luoi['counts']['rows'] as $r) { $truoc[$r['id']] = $r['prev']; $thang[$r['id']] = $r['month']; $ten[$r['id']] = $r['name']; }
-
-  /* Đếm số ca mỗi người đang có (mọi bộ phận). */
-  $soCa = [];
-  foreach ($luoi['slots'] as $s)
-    foreach ($s['assigned'] as $ng) $soCa[$ng['id']] = ($soCa[$ng['id']] ?? 0) + 1;
-
-  /* Ai đã đứng ca nào rồi, để không xếp trùng hai bộ phận cùng ca. */
-  $banRoi = [];
-  foreach ($luoi['slots'] as $s)
-    foreach ($s['assigned'] as $ng) $banRoi[$ng['id'] . '|' . $s['date'] . '|' . $s['shift_id']] = true;
-
-  $thieu = [];
-  foreach ($luoi['slots'] as $s) {
-    $con = $s['min_staff'] - count($s['assigned']);
-    if ($con > 0) $thieu[] = $s;
+  $truoc = []; $thang = []; $ten = []; $ranhSo = [];
+  foreach ($luoi['counts']['rows'] as $r) {
+    $truoc[$r['id']] = $r['prev']; $thang[$r['id']] = $r['month'];
+    $ten[$r['id']] = $r['name'];   $ranhSo[$r['id']] = $r['free'];
   }
-  /* Ô ít người rảnh xếp trước */
-  usort($thieu, function($a, $b){ return count($a['available']) <=> count($b['available']); });
 
-  $thuTu = function($a, $b) use (&$soCa, $truoc, $thang, $toiThieu) {
-    $ca = $soCa[$a['id']] ?? 0; $cb = $soCa[$b['id']] ?? 0;
-    return [$toiThieu && $ca >= $toiThieu, $ca, $truoc[$a['id']] ?? 0, $thang[$a['id']] ?? 0, $a['name']]
-       <=> [$toiThieu && $cb >= $toiThieu, $cb, $truoc[$b['id']] ?? 0, $thang[$b['id']] ?? 0, $b['name']];
+  /* Số ca mỗi người đang có, và ai đã đứng buổi nào (mọi bộ phận). */
+  $soCa = []; $banRoi = [];
+  foreach ($luoi['slots'] as $s)
+    foreach ($s['assigned'] as $ng) {
+      $soCa[$ng['id']] = ($soCa[$ng['id']] ?? 0) + 1;
+      $banRoi[$ng['id'] . '|' . $s['date'] . '|' . $s['shift_id']] = true;
+    }
+
+  /* Bài toán luồng: nguồn → người → (người, buổi) [1 chỗ, không đứng hai
+     bộ phận cùng buổi] → ô [còn thiếu mấy người] → đích.
+     Mỗi lần "tăng luồng" cho một người là thêm cho họ đúng 1 ca; đường tăng
+     được phép đi lùi, tức là đổi chỗ người khác sang ô khác họ cũng rảnh —
+     tổng ca của người bị đổi giữ nguyên. Nhờ vậy người rảnh ít không bị
+     người rảnh nhiều "giành mất" ô duy nhất của mình. */
+  $G = [];
+  $noi = function ($a, $b, $c) use (&$G) {
+    $G[$a][$b] = ($G[$a][$b] ?? 0) + $c;
+    if (!isset($G[$b][$a])) $G[$b][$a] = 0;
+  };
+  $o = [];      /* khoá ô → slot */
+  $nv = [];     /* id → true: những người có thể xếp */
+  $thieu = array_filter($luoi['slots'], function ($s) { return $s['min_staff'] > count($s['assigned']); });
+  /* Ô ít người rảnh nối trước: đường tăng ưu tiên lấp chỗ khó trước. */
+  usort($thieu, function ($a, $b) { return count($a['available']) <=> count($b['available']); });
+  foreach ($thieu as $s) {
+    $k = 's:' . $s['date'] . '|' . $s['shift_id'] . '|' . $s['department_id'];
+    $o[$k] = $s;
+    $noi($k, 'T', $s['min_staff'] - count($s['assigned']));
+    foreach ($s['available'] as $ng) {
+      $e = $ng['id'];
+      if (isset($banRoi[$e . '|' . $s['date'] . '|' . $s['shift_id']])) continue;
+      $x = 'x:' . $e . '|' . $s['date'] . '|' . $s['shift_id'];
+      if (!isset($G['e:' . $e][$x])) $noi('e:' . $e, $x, 1);
+      $noi($x, $k, 1);
+      $nv[$e] = true;
+    }
+  }
+
+  $tang = function (string $tu) use (&$G) {
+    $tr = [$tu => null]; $q = [$tu];
+    for ($i = 0; $i < count($q) && !array_key_exists('T', $tr); $i++)
+      foreach ($G[$q[$i]] ?? [] as $v => $c)
+        if ($c > 0 && !array_key_exists($v, $tr)) { $tr[$v] = $q[$i]; $q[] = $v; }
+    if (!array_key_exists('T', $tr)) return false;
+    for ($v = 'T'; $tr[$v] !== null; $v = $tr[$v]) { $G[$tr[$v]][$v]--; $G[$v][$tr[$v]]++; }
+    return true;
   };
 
-  $moi = [];        /* các chỗ máy xếp lượt này: [slot, employee_id] */
-  $khongDu = [];
-  foreach ($thieu as $s) {
-    $con = $s['min_staff'] - count($s['assigned']);
-    $ungVien = array_values(array_filter($s['available'], function($ng) use ($banRoi, $s, &$soCa, $toiDa){
-      return !isset($banRoi[$ng['id'] . '|' . $s['date'] . '|' . $s['shift_id']])
-          && (!$toiDa || ($soCa[$ng['id']] ?? 0) < $toiDa);
-    }));
-    usort($ungVien, $thuTu);
-    foreach (array_slice($ungVien, 0, $con) as $ng) {
-      $moi[] = ['s' => $s, 'e' => $ng['id']];
-      $banRoi[$ng['id'] . '|' . $s['date'] . '|' . $s['shift_id']] = true;
-      $soCa[$ng['id']] = ($soCa[$ng['id']] ?? 0) + 1;
-      $con--;
+  /* Mỗi vòng thêm 1 ca cho người đứng đầu hàng: ít ca nhất → rảnh ít nhất
+     → tuần trước làm ít hơn → tháng này ít hơn. Người hết đường thì thôi. */
+  $chay = function (int $tran) use (&$soCa, $nv, $ranhSo, $truoc, $thang, $ten, $tang) {
+    $bi = [];
+    while (true) {
+      $ds = [];
+      foreach ($nv as $e => $_)
+        if (!isset($bi[$e]) && (!$tran || ($soCa[$e] ?? 0) < $tran)) $ds[] = $e;
+      if (!$ds) return;
+      usort($ds, function ($a, $b) use (&$soCa, $ranhSo, $truoc, $thang, $ten) {
+        return [$soCa[$a] ?? 0, $ranhSo[$a] ?? 0, $truoc[$a] ?? 0, $thang[$a] ?? 0, $ten[$a] ?? '']
+           <=> [$soCa[$b] ?? 0, $ranhSo[$b] ?? 0, $truoc[$b] ?? 0, $thang[$b] ?? 0, $ten[$b] ?? ''];
+      });
+      $e = $ds[0];
+      if ($tang('e:' . $e)) $soCa[$e] = ($soCa[$e] ?? 0) + 1;
+      else $bi[$e] = true;
     }
+  };
+  if ($toiThieu) $chay($toiThieu);   /* 1) ai cũng đủ tối thiểu trước */
+  $chay($toiDa);                     /* 2) rồi mới lấp phần còn lại, không quá tối đa */
+
+  /* Đọc kết quả: cạnh (người, buổi) → ô đã dùng hết = xếp người đó vào ô. */
+  $ins = db()->prepare('INSERT OR IGNORE INTO assignments
+      (work_date, shift_id, department_id, employee_id, status, created_at)
+      VALUES (?,?,?,?,?,?)');
+  $now = time(); $them = 0; $daLap = [];
+  foreach ($G as $a => $ke) {
+    if (strncmp($a, 'x:', 2) !== 0) continue;
+    $e = (int)substr($a, 2);
+    foreach ($ke as $k => $c)
+      if (isset($o[$k]) && $c === 0) {
+        $s = $o[$k];
+        $ins->execute([$s['date'], $s['shift_id'], $s['department_id'], $e, 'draft', $now]);
+        $daLap[$k] = ($daLap[$k] ?? 0) + 1;
+        $them++;
+      }
+  }
+  db()->commit();
+
+  $khongDu = [];
+  foreach ($o as $k => $s) {
+    $con = $s['min_staff'] - count($s['assigned']) - ($daLap[$k] ?? 0);
     if ($con > 0) $khongDu[] = ['date' => $s['date'], 'shift_id' => $s['shift_id'],
                                 'department_id' => $s['department_id'], 'thieu' => $con,
                                 'ly_do' => count($s['available']) ? 'du_buoi' : 'khong_ranh'];
   }
-
-  /* Đổi cho người còn dưới tối thiểu: lấy một ô máy vừa xếp cho người đang
-     DƯ (trên tối thiểu) mà người thiếu cũng rảnh ô đó. */
-  if ($toiThieu) {
-    for ($vong = 0, $doi = true; $doi && $vong < 50; $vong++) {
-      $doi = false;
-      foreach ($luoi['counts']['rows'] as $r) {
-        $e = $r['id'];
-        if (($soCa[$e] ?? 0) >= $toiThieu) continue;
-        foreach ($moi as $k => $m) {
-          $f = $m['e']; $s = $m['s'];
-          if ($f === $e || ($soCa[$f] ?? 0) <= $toiThieu) continue;
-          if (isset($banRoi[$e . '|' . $s['date'] . '|' . $s['shift_id']])) continue;
-          if (!array_filter($s['available'], function($ng) use ($e){ return $ng['id'] === $e; })) continue;
-          unset($banRoi[$f . '|' . $s['date'] . '|' . $s['shift_id']]);
-          $banRoi[$e . '|' . $s['date'] . '|' . $s['shift_id']] = true;
-          $moi[$k]['e'] = $e;
-          $soCa[$f]--; $soCa[$e] = ($soCa[$e] ?? 0) + 1;
-          $doi = true;
-          break;
-        }
-      }
-    }
-  }
-
-  $ins = db()->prepare('INSERT OR IGNORE INTO assignments
-      (work_date, shift_id, department_id, employee_id, status, created_at)
-      VALUES (?,?,?,?,?,?)');
-  $now = time();
-  foreach ($moi as $m) $ins->execute([$m['s']['date'], $m['s']['shift_id'], $m['s']['department_id'], $m['e'], 'draft', $now]);
-  $them = count($moi);
 
   /* Ai vẫn dưới tối thiểu (đăng ký rảnh ít quá, hoặc ô trùng hết) — nói ra. */
   $chuaDu = [];
@@ -979,8 +1008,20 @@ case 'assign_auto': {
       if ($r['free'] > 0 && ($soCa[$r['id']] ?? 0) < $toiThieu)
         $chuaDu[] = ['name' => $r['name'], 'week' => $soCa[$r['id']] ?? 0, 'free' => $r['free']];
 
-  shAudit((int)$u['id'], 'assign_auto', "thêm $them, còn thiếu " . count($khongDu));
-  out(['ok' => true, 'added' => $them, 'short' => $khongDu, 'under' => $chuaDu]);
+  shAudit((int)$u['id'], 'assign_auto', ($xoa ? "xoá $xoa, " : '') . "thêm $them, còn thiếu " . count($khongDu));
+  out(['ok' => true, 'added' => $them, 'removed' => $xoa, 'short' => $khongDu, 'under' => $chuaDu]);
+}
+
+/* Xoá hết ca của một tuần đang mở (chưa chốt). */
+case 'assign_clear': {
+  $u    = shRequireManager();
+  $week = shWeekStart((string)inp('week', ''));
+  if (shWeekLocked($week))
+    out(['ok' => false, 'error' => 'Tuần này đã chốt rồi.'], 409);
+  $d = db()->prepare("DELETE FROM assignments WHERE work_date BETWEEN ? AND ?");
+  $d->execute([$week, shAddDays($week, 6)]);
+  shAudit((int)$u['id'], 'assign_clear', $week . ' · ' . $d->rowCount());
+  out(['ok' => true, 'removed' => $d->rowCount()]);
 }
 
 /* Giới hạn số buổi mỗi người mỗi tuần. */

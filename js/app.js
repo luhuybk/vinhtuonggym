@@ -428,6 +428,16 @@ const App = {
     if (act === 'csvEmp') return this.downloadEmpCsv();
     if (act === 'assign' || act === 'unassign') return this.doAssign(el, act === 'unassign');
     if (act === 'auto')      return this.doAuto();
+    if (act === 'autoLai')   return this.doAuto(el);
+    if (act === 'xoaTuan')   return this.xoaTuan(el);
+    if (act === 'sbMo'){
+      this.sbMo = this.sbMo || {};
+      this.sbMo[el.dataset.id] = !this.sbMo[el.dataset.id];
+      const ct = el.nextElementSibling;
+      if (ct) ct.hidden = !this.sbMo[el.dataset.id];
+      const m = el.querySelector('.sbmui'); if (m) m.textContent = this.sbMo[el.dataset.id] ? '▾' : '▸';
+      return;
+    }
     if (act === 'limSave')   return this.luuGioiHan(el);
     if (act === 'publish')   return this.doPublish(true);
     if (act === 'unpublish') return this.doPublish(false);
@@ -721,16 +731,30 @@ const App = {
     catch(e){ el.disabled = false; toast(e.message, 'bad'); }
   },
 
-  async doAuto(){
+  async xoaTuan(el){
     if (this.busy) return;
+    if (!this.hoiLai(el, 'Xoá hết ca tuần này? Bấm lần nữa', el.textContent)) return;
+    this.busy = true;
+    try{
+      const r = await API.call('assign_clear', {week: this.week});
+      toast(`Đã xoá ${r.removed} chỗ`, 'ok');
+      await this.render();
+    }catch(e){ toast(e.message, 'bad'); }
+    finally{ this.busy = false; }
+  },
+
+  async doAuto(lai){
+    if (this.busy) return;
+    /* Xoá cả ca quản lý tự tay xếp — nên phải bấm hai lần. */
+    if (lai && !this.hoiLai(lai, 'Xoá hết (cả ca xếp tay) rồi xếp lại? Bấm lần nữa', lai.textContent)) return;
     this.busy = true;
     toast('Đang xếp…');
     try{
-      const r = await API.call('assign_auto', {week: this.week});
+      const r = await API.call('assign_auto', {week: this.week, reset: lai ? 1 : 0});
       /* Nói thẳng cả phần máy không làm được. Báo "đã xếp xong" trong khi
          còn ô trống thì quản lý tin là xong, tới hôm đó mới vỡ. */
       const duBuoi = r.short.filter(x => x.ly_do === 'du_buoi').length;
-      const parts = [`Đã xếp ${r.added} chỗ`];
+      const parts = [(r.removed ? `Đã xoá ${r.removed}, xếp lại ${r.added} chỗ` : `Đã xếp ${r.added} chỗ`)];
       if (r.short.length) parts.push(`còn ${r.short.length} ô trống` + (duBuoi ? ` (${duBuoi} ô vì người rảnh đã đủ số buổi tối đa)` : ''));
       if ((r.under || []).length) parts.push('chưa đủ buổi tối thiểu: ' + r.under.map(x => `${x.name} ${x.week} buổi (rảnh ${x.free})`).join(', '));
       if (!r.short.length && !(r.under || []).length) parts.push('tuần này đủ người');
