@@ -1,4 +1,5 @@
 # Chỉ index.php và cron.php được gọi từ ngoài.
+# xuat.php: cổng tải bản sao dữ liệu để sao lưu, chỉ nhận POST kèm khoá (sai khoá → 404).
 # Cấu hình, thư viện dùng chung, lược đồ và dữ liệu thì không.
 
 <FilesMatch "^(config.*\.php|lib\.php|schema\.sql|.*\.sqlite.*|.*\.db)$">

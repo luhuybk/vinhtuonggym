@@ -60,7 +60,7 @@ if (read('index.html') !== coV) fs.writeFileSync(path.join(dir, 'index.html'), c
 for (const f of ['css/style.css', ...JS, 'manifest.webmanifest', 'icon.svg', 'sw.js']) copy(f);
 
 /* Phần máy chủ: mọi thứ trừ config.php và dữ liệu. */
-for (const f of ['index.php', 'lib.php', 'gym.php', 'schema.sql', '.htaccess']) copy('api/' + f);
+for (const f of ['index.php', 'lib.php', 'gym.php', 'xuat.php', 'schema.sql', '.htaccess']) copy('api/' + f);
 if (fs.existsSync(path.join(dir, 'api/cron.php'))) copy('api/cron.php');
 copy('api/config.example.php');
 
