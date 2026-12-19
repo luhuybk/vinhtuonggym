@@ -121,3 +121,25 @@ function getPosition(){
     );
   });
 }
+
+/* Lỗi JavaScript trên máy người dùng (trắng trang, bấm không ăn): gửi về máy
+   chủ ghi chung nhật ký lỗi, để chủ thấy ở Thêm → Lỗi máy chủ. Nằm ở file
+   nạp ĐẦU TIÊN nên bắt được cả lỗi cú pháp của các file sau. Mỗi lần mở
+   trang gửi tối đa 3 lỗi khác nhau; chưa đăng nhập thì thôi. */
+(() => {
+  const daGui = new Set();
+  window.addEventListener('error', e => {
+    try{
+      const msg = String(e.message || '');
+      if (!msg || msg === 'Script error.' || /ResizeObserver/.test(msg)) return;
+      const khoa = msg + '|' + (e.filename || '') + '|' + (e.lineno || 0);
+      if (daGui.has(khoa) || daGui.size >= 3) return;
+      daGui.add(khoa);
+      const token = localStorage.getItem('shifthub.token');
+      if (!token) return;
+      fetch('api/index.php', {method: 'POST', keepalive: true,
+        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token},
+        body: JSON.stringify({action: 'client_error', msg, src: e.filename || '', line: e.lineno || 0})}).catch(() => {});
+    }catch(_){}
+  });
+})();

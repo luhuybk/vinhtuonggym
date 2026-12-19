@@ -128,6 +128,24 @@ login(){
   </div>`;
 },
 
+/* Nhắc ngay trên màn chấm công: ca nào quên bấm Ra ca thì tự báo giờ về
+   thật, quản lý duyệt là tính công — khỏi nhắn qua nhắn lại. */
+quenChamRa(ds){
+  if (!ds || !ds.length) return '';
+  return `<div class="card plcanh quenra" style="display:block">
+    <b style="color:var(--warn)">⚠ Bạn quên chấm ra ${ds.length > 1 ? ds.length + ' ca' : 'một ca'}</b>
+    ${ds.map(c => `<div class="quendong">
+      <div><b>Ngày ${esc(c.date.slice(8, 10) + '/' + c.date.slice(5, 7))}</b> · vào ${esc(c.in)}
+        <div class="dim">${c.kind === 'long' ? `máy đang ghi ${String(c.hours).replace('.', ',')} giờ (sai) — sẽ được sửa lại`
+          : 'máy đang ghi <b>0 giờ</b> — chưa được tính công'}${c.claim ? ` · đã báo về lúc <b>${esc(c.claim)}</b>, chờ quản lý duyệt` : ''}</div></div>
+      <div class="row" style="gap:6px;margin-top:6px">
+        <input type="time" class="quengio" value="${esc(c.claim || '')}" aria-label="Giờ về thật">
+        <button class="btn nho" data-act="forgotClaim" data-id="${c.id}">${c.claim ? 'Báo lại' : 'Báo giờ về'}</button>
+      </div></div>`).join('')}
+    <div class="dim" style="margin-top:8px">Điền giờ bạn về thật hôm đó rồi bấm báo. Lần sau nhớ bấm <b>RA CA</b> trước khi về nhé.</div>
+  </div>`;
+},
+
 /* ---------------- màn hình chính của nhân viên ---------------- */
 /* Chỉ một nút. Mở app lên là biết phải làm gì, không cần đọc gì thêm. */
 home(st, boPhan, f){
@@ -159,6 +177,8 @@ home(st, boPhan, f){
       </div>
       <button class="badge" data-act="logout">Thoát</button>
     </div>
+
+    ${Views.quenChamRa(st.forgot)}
 
     ${chonBp}
 
@@ -350,6 +370,17 @@ today(data, g){
       <div class="stat"><div class="n"${coCo ? ' style="color:var(--warn)"' : ''}>${coCo}</div>
            <div class="l">Cần xem lại</div></div>
     </div>
+    ${data.loi_moi ? `<button class="item loimoi" style="width:100%;text-align:left;margin-bottom:10px" data-act="tab" data-id="loiLog">
+      <div class="grow"><b>🩺 ${data.loi_moi} lỗi mới trên app</b><div class="dim">bấm để xem — chụp gửi người sửa</div></div><span class="dim">›</span></button>` : ''}
+    ${(data.review || []).length ? `<div class="card plcanh" style="display:block;padding:12px 14px">
+      <b style="color:var(--warn)">⚠ ${data.review.length} ca ngày trước cần sửa giờ</b>
+      <div class="list" style="margin-top:8px">${data.review.map(c => `<div class="item">
+        <div class="grow"><b>${esc(c.employee)}</b> <span class="dim">· ${esc(c.date.slice(8, 10) + '/' + c.date.slice(5, 7))} · vào ${esc(c.in)}</span>
+          <div class="dim">${c.kind === 'long' ? `đang ghi ${String(c.hours).replace('.', ',')} giờ — quên chấm ra, hôm sau mới bấm`
+            : 'quên chấm ra — máy tự đóng 0 giờ'}${c.claim ? ` · <span style="color:var(--ok)">nhân viên báo về <b>${esc(c.claim)}</b> (${gio(c.claim_hours)})</span>` : ' · nhân viên chưa báo giờ về'}</div></div>
+        ${c.claim ? `<button class="btn pri nho" data-act="forgotApprove" data-id="${c.id}">Duyệt</button>` : ''}
+        <button class="btn ghost nho" data-act="empDay" data-emp="${c.employee_id}" data-date="${esc(c.date)}">Sửa tay</button>
+      </div>`).join('')}</div></div>` : ''}
     <div class="list">${rows}</div>
     <button class="btn ghost" data-act="kiosk" style="margin-top:14px">
       Mở màn hình mã cho quầy</button>
@@ -782,6 +813,22 @@ doiMatKhau(){
 
 /* Mỗi khoản một dòng, cộng lại ra lương tháng. Bấm vào ô nào sửa ô đó,
    và "+ Thêm dòng" y như chèn dòng trong Excel. */
+/* Ca có vấn đề trong tháng — phải sửa ở Bảng công trước khi trả lương. */
+caLoi(d){
+  const ds = d.ca_loi || [];
+  if (!ds.length) return '';
+  const gioPhut = ts => new Date(ts * 1000).toLocaleTimeString('vi-VN', {hour: '2-digit', minute: '2-digit'});
+  const mota = c => c.kind === 'long' ? `<b>${String(c.hours).replace('.', ',')} giờ</b> — dài bất thường (quên chấm ra, hôm sau mới bấm). Đang <b>được tính đủ</b> vào lương.`
+    : c.kind === 'open' ? 'chưa chấm ra — chưa tính giờ nào.'
+    : 'quên chấm ra, máy tự đóng <b>0 giờ</b> — chưa tính giờ nào.';
+  return `<div class="card plcanh">
+    <div class="grow"><b>⚠ ${ds.length} ca cần sửa trước khi trả lương</b>
+      <ul>${ds.map(c => `<li>${ngayDMY(c.date).slice(0, 5)} · vào ${gioPhut(c.in)} · ${mota(c)}</li>`).join('')}</ul>
+      <div class="dim">Mở bảng công, bấm ✎ ở ngày đó để điền giờ ra đúng — lương tự tính lại.</div></div>
+    <button class="btn nho" data-act="empSheet" data-id="${d.employee.id}">Mở bảng công</button>
+  </div>`;
+},
+
 hdBadge(hd){
   if (!hd) return '';
   return hd.training ? `<span class="badge dt">🎓 Đào tạo · ${hd.buoi_dao_tao} buổi</span>`
@@ -812,10 +859,13 @@ levelForm(lv, cc){
       <div class="field" style="margin:0"><label>Chuyên cần: tối thiểu buổi/tháng</label><input id="ccBuoi" type="number" min="0" value="${cc.buoi}" style="width:90px"></div>
       <div class="field" style="margin:0"><label>Trễ tối đa (lần)</label><input id="ccTre" type="number" min="0" value="${cc.tre}" style="width:90px"></div>
       <div class="field" style="margin:0"><label>Mỗi lần trễ tối đa (phút)</label><input id="ccPhut" type="number" min="0" value="${cc.phut}" style="width:90px"></div>
+      <div class="field" style="margin:0"><label>Chấm công muộn tới … phút chưa tính trễ</label><input id="ccDu" type="number" min="0" max="60" value="${cc.du}" style="width:90px"></div>
       <button class="btn pri nho" data-act="levelSave">Lưu</button>
     </div>
-    <p class="dim" style="margin:8px 0 0">Chuyên cần tự xét: đủ số buổi, <b>không vắng ca đã xếp</b>, trễ không quá số lần / số phút trên
-      (giờ vào so với giờ bắt đầu ca). Nghỉ đột xuất, trực hộ lỗi… máy không biết — bấm vào ô ✓/✗ ở dòng Chuyên cần để chọn tay.
+    <p class="dim" style="margin:8px 0 0">Chuyên cần tự xét: đủ số buổi (làm từ <b>nửa ca</b> trở lên mới tính một buổi), <b>không vắng ca đã xếp</b>,
+      trễ không quá số lần / số phút trên — giờ bấm chấm công so với giờ bắt đầu ca, muộn trong số phút “chưa tính trễ” thì bỏ qua
+      (mở cửa, bật máy rồi mới bấm được; đặt 0 nếu muốn tính sát từng phút). Người vào trực thay giữa ca không bị tính trễ.
+      Nghỉ đột xuất, trực hộ lỗi… máy không biết — bấm vào nút Đạt / Không đạt ở dòng Chuyên cần để chọn tay.
       Thâm niên = giờ công chính thức × mức của Level vào đúng ngày làm.</p>`;
 },
 
@@ -878,6 +928,7 @@ payroll(d, dsNhanVien){
     </div>
 
     <div class="chips">
+      <button class="chip" data-act="payAll">📋 Cả nhóm</button>
       ${dsNhanVien.map(e => { const tt = (d.status || {})[e.id];
         return `<button class="chip${e.id===d.employee.id?' on':''}" data-act="pickEmp" data-id="${e.id}"
          title="${tt === 'seen' ? 'đã gửi, nhân viên đã xem' : tt === 'sent' ? 'đã gửi, chưa xem' : ''}"
@@ -919,6 +970,8 @@ payroll(d, dsNhanVien){
           <div class="dim">Gửi xong, ${esc(d.employee.name)} mở app → Thêm → Lương của tôi là thấy.</div></div>
         <button class="btn pri nho" data-act="payPublish">Gửi cho nhân viên</button>`}
     </div>
+
+    ${Views.caLoi(d)}
 
     <div class="tblwrap">
       <table class="luong pl" id="bangLuong">
@@ -965,6 +1018,98 @@ payroll(d, dsNhanVien){
       <button class="btn ghost" data-act="payPublishAll">Gửi cả nhóm tháng ${Number(d.month.slice(5))}</button>
       <button class="btn ghost" data-act="csvPay">Tải file CSV</button>
     </div>
+  </div>`;
+},
+
+/* Bảng tổng lương cả nhóm: mỗi người một dòng, bấm vào là mở bảng chi tiết. */
+payrollAll(d, dsNhanVien){
+  const so = n => (n || 0).toLocaleString('vi-VN', {maximumFractionDigits: 1});
+  const tien = n => n ? tienLuong(n) : '<span class="zero">—</span>';
+  const thang = Number(d.month.slice(5));
+  const chuaGui = d.rows.filter(r => r.total > 0 && (!r.sent || r.sent.changed)).length;
+  const coLoi   = d.rows.filter(r => r.ca_loi).length;
+  const gui = r => !r.sent ? '<span class="badge">chưa gửi</span>'
+    : r.sent.changed ? '<span class="badge warn">đã sửa sau khi gửi</span>'
+    : r.sent.seen ? '<span class="badge on">✓✓ đã xem</span>' : '<span class="badge on">✓ đã gửi</span>';
+  return `<div class="wrap wide">
+    <div class="row" style="margin-bottom:12px">
+      <div class="grow"><h2>Bảng lương</h2></div>
+      <input type="month" id="month" value="${esc(d.month)}" class="thangchon">
+    </div>
+    <div class="chips">
+      <button class="chip on" data-act="payAll">📋 Cả nhóm</button>
+      ${dsNhanVien.map(e => `<button class="chip" data-act="pickEmp" data-id="${e.id}">${esc(e.name)}</button>`).join('')}
+    </div>
+
+    <div class="card plhead">
+      <div class="grow">
+        <div class="plnguoi">Tổng lương tháng ${thang}/${d.month.slice(0, 4)}</div>
+        <div class="plstat">
+          <span><b>${d.rows.length}</b> người</span>
+          <span><b>${so(d.sum.hours)}</b> giờ công</span>
+          ${chuaGui ? `<span style="color:var(--warn)"><b style="color:var(--warn)">${chuaGui}</b> bảng chưa gửi</span>` : (d.rows.length ? '<span>đã gửi hết</span>' : '')}
+          ${coLoi ? `<span style="color:var(--warn)">⚠ <b style="color:var(--warn)">${coLoi}</b> người có ca cần sửa</span>` : ''}
+        </div>
+      </div>
+      <div class="pltongbox"><div class="dim">Cả nhóm</div><b>${tienLuong(d.sum.total)}</b></div>
+    </div>
+
+    <div class="tblwrap">
+      <table class="luong pl plall">
+        <thead><tr><th>Nhân viên</th><th class="num">Giờ công</th><th class="num">Lương giờ</th><th class="num">Thâm niên</th>
+          <th class="num">Chuyên cần</th><th class="num">Khoản khác</th><th class="num">Tổng</th><th>Gửi</th></tr></thead>
+        <tbody>${d.rows.map(r => `<tr class="plrow all" data-act="pickEmp" data-id="${r.id}">
+          <td class="plkhoan"><div class="plten">${esc(r.name)}${r.active ? '' : ' <span class="badge bad">đã nghỉ</span>'}</div>
+            <div class="plmeta">${r.training ? '<span class="pltag canh">🎓 đào tạo</span>' : r.level >= 0 ? `<span class="pltag lv">Level ${r.level}</span>` : ''}${
+              r.ca_loi ? `<span class="pltag canh">⚠ ${r.ca_loi} ca cần sửa</span>` : ''}</div></td>
+          <td class="plso" data-nhan="Giờ công">${r.hours ? so(r.hours) : '<span class="zero">—</span>'}</td>
+          <td class="plso" data-nhan="Lương giờ">${tien(r.gio)}</td>
+          <td class="plso" data-nhan="Thâm niên">${tien(r.tn)}</td>
+          <td class="plso" data-nhan="Chuyên cần">${r.cc_dat === null ? '<span class="zero">—</span>' : r.cc_dat ? tien(r.cc) : '<span class="plrot">không đạt</span>'}</td>
+          <td class="plso" data-nhan="Khoản khác">${tien(r.khac)}</td>
+          <td class="pltien${r.total ? '' : ' zero'}">${tienLuong(r.total)}</td>
+          <td class="plgui">${gui(r)}</td>
+        </tr>`).join('') || '<tr><td colspan="8" class="dim" style="padding:18px">Chưa có ai trong tháng này.</td></tr>'}</tbody>
+        <tfoot><tr class="plsum">
+          <td>Cộng</td><td class="plso">${so(d.sum.hours)}</td><td class="plso">${tien(d.sum.gio)}</td><td class="plso">${tien(d.sum.tn)}</td>
+          <td class="plso">${tien(d.sum.cc)}</td><td class="plso">${tien(d.sum.khac)}</td><td class="pltien">${tienLuong(d.sum.total)}</td><td></td>
+        </tr></tfoot>
+      </table>
+    </div>
+    <p class="dim" style="margin-top:8px">Bấm vào một người để mở bảng chi tiết và sửa. Số ở đây lấy thẳng từ bảng từng người.</p>
+
+    <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+      <button class="btn pri nho" data-act="paySumPublish">Gửi cả nhóm tháng ${thang}</button>
+      <button class="btn ghost nho" data-act="csvPaySum">Tải file CSV</button>
+    </div>
+  </div>`;
+},
+
+/* Nhật ký lỗi: lỗi giống nhau gom một thẻ, mới nhất ở trên. */
+loiLog(r){
+  const luc = ts => { const d = new Date(ts * 1000); const p = n => String(n).padStart(2, '0');
+    return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+  const g = r.groups || [];
+  return `<div class="wrap">
+    <button class="lui" data-act="tab" data-id="more">‹ Thêm</button>
+    <h2>Lỗi trên app</h2>
+    <p class="dim" style="margin:2px 0 12px">Lỗi máy chủ và lỗi giao diện trên máy nhân viên tự ghi vào đây. Gặp lỗi thì chụp màn này gửi người sửa.
+      <br>PHP ${esc(r.php)} · SQLite ${esc(r.sqlite)}</p>
+    <div class="list">${g.length ? g.map(x => `<div class="item loidong">
+        <div class="grow">
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:4px">
+            <span class="badge ${x.kind === 'js' ? 'warn' : 'bad'}">${x.kind === 'js' ? 'giao diện' : 'máy chủ'}</span>
+            ${x.action && x.action !== 'client_error' ? `<span class="badge">${esc(x.action)}</span>` : ''}
+            ${x.count > 1 ? `<span class="badge">× ${x.count} lần</span>` : ''}
+            ${x.new ? '<span class="badge on">mới</span>' : ''}
+            <span class="dim">${luc(x.last)}${x.count > 1 ? ' · lần đầu ' + luc(x.first) : ''}</span>
+          </div>
+          <code>${esc(x.msg)}</code>
+          ${x.who ? `<div class="dim" style="margin-top:3px">${esc(x.who)}</div>` : ''}
+        </div></div>`).join('')
+      : '<div class="item"><span class="muted">Chưa có lỗi nào. 🎉</span></div>'}</div>
+    ${g.length && API.user.role === 'owner' ? `<button class="btn ghost nho" data-act="loiClear" style="margin-top:12px;color:var(--bad)">Xoá nhật ký lỗi</button>
+      <p class="dim" style="margin:6px 0 0">Xoá khi các lỗi này đã được sửa, để lỗi mới dễ thấy.</p>` : ''}
   </div>`;
 },
 

@@ -247,6 +247,15 @@ const App = {
           if (!this.data.emps) this.data.emps = (await API.call('employees')).rows;
           const ds = this.data.emps.filter(e => e.active && e.role !== 'counter');
           if (!this.emp && ds.length) this.emp = ds[0].id;
+          /* Vào Bảng lương là thấy bảng tổng cả nhóm trước; bấm một người
+             mới mở bảng chi tiết của người đó. */
+          if (this.payAll === undefined) this.payAll = true;
+          if (this.payAll){
+            this.data.paySum = await API.call('payroll_summary', {month: this.data.month || undefined});
+            view.innerHTML = Views.payrollAll(this.data.paySum, ds);
+            this.wireMonth();
+            break;
+          }
           this.data.pay = await API.call('payroll_get', {
             employee_id: this.emp,
             month: this.data.month || undefined,
@@ -383,7 +392,14 @@ const App = {
     if (act === 'payLabel' || act === 'payQty' || act === 'payRate')
       return this.payEdit(el, act);
     if (act === 'csvPay')      return this.downloadPayCsv();
+    if (act === 'payAll'){ this.payAll = true; return this.render(); }
+    if (act === 'paySumPublish') return this.paySumPublish(el);
+    if (act === 'csvPaySum')     return this.downloadPaySumCsv();
+    if (act === 'forgotClaim')   return this.forgotClaim(el);
+    if (act === 'forgotApprove') return this.forgotApprove(el);
+    if (act === 'loiClear')      return this.loiClear(el);
     if (act === 'pickEmp'){
+      this.payAll = false;
       this.emp = Number(el.dataset.id);
       /* Người mới có các bên khác — quên bảng đang mở đi, để máy chủ chọn
          bảng đầu tiên của họ. Giữ lại thì mở ra một bảng trống của bên mà
@@ -972,7 +988,8 @@ const App = {
     el.disabled = true;
     try{
       await API.call('luong_level_save', {levels, cc_buoi: Number(document.getElementById('ccBuoi').value),
-        cc_tre: Number(document.getElementById('ccTre').value), cc_phut: Number(document.getElementById('ccPhut').value)});
+        cc_tre: Number(document.getElementById('ccTre').value), cc_phut: Number(document.getElementById('ccPhut').value),
+        cc_du: Number(document.getElementById('ccDu').value)});
       toast('Đã lưu bảng Level', 'ok');
       await this.render();
     }catch(e){ el.disabled = false; toast(e.message, 'bad'); }
@@ -1244,6 +1261,57 @@ const App = {
       toast('Đã đổi mật khẩu', 'ok');
       this.go('more');
     }catch(e){ toast(e.message, 'bad'); }
+  },
+
+  async paySumPublish(el){
+    const d = this.data.paySum;
+    if (!this.hoiLai(el, `Gửi bảng lương tháng ${Number(d.month.slice(5))} cho mọi người? Bấm lần nữa`, el.textContent)) return;
+    try{
+      const r = await API.call('payroll_publish', {month: d.month, all: 1});
+      toast(`Đã gửi cho ${r.count} người`, 'ok');
+      await this.render();
+    }catch(e){ toast(e.message, 'bad'); }
+  },
+
+  downloadPaySumCsv(){
+    const d = this.data.paySum;
+    if (!d) return;
+    const q = s => `"${String(s == null ? '' : s).replace(/"/g,'""')}"`;
+    const dong = [['Nhân viên', 'Giờ công', 'Lương giờ', 'Thâm niên', 'Chuyên cần', 'Khoản khác', 'Tổng'].map(q).join(',')]
+      .concat(d.rows.map(r => [q(r.name), q(String(r.hours).replace('.', ',')), ...['gio', 'tn', 'cc', 'khac', 'total'].map(k => q(Math.round(r[k] * 1000)))].join(',')))
+      .concat([[q('Cộng'), q(String(d.sum.hours).replace('.', ',')), ...['gio', 'tn', 'cc', 'khac', 'total'].map(k => q(Math.round(d.sum[k] * 1000)))].join(',')]);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\uFEFF' + dong.join('\n')], {type: 'text/csv;charset=utf-8'}));
+    a.download = `tong-luong-${d.month}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+
+  /* Nhân viên báo giờ về thật của ca quên chấm ra. */
+  async forgotClaim(el){
+    const o = el.closest('.quendong').querySelector('.quengio');
+    if (!o.value) return toast('Chọn giờ bạn về hôm đó đã.', 'bad');
+    el.disabled = true;
+    try{
+      await API.call('forgot_claim', {id: Number(el.dataset.id), time: o.value});
+      toast(`Đã báo về lúc ${o.value} — chờ quản lý duyệt`, 'ok');
+      await this.render();
+    }catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+  },
+
+  async forgotApprove(el){
+    el.disabled = true;
+    try{
+      await API.call('forgot_approve', {id: Number(el.dataset.id)});
+      toast('Đã duyệt giờ về — công tự tính lại', 'ok');
+      await this.render();
+    }catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+  },
+
+  async loiClear(el){
+    if (!this.hoiLai(el, 'Xoá hết nhật ký lỗi? Bấm lần nữa', el.textContent)) return;
+    try{ await API.call('loi_clear'); toast('Đã xoá nhật ký lỗi', 'ok'); await this.render(); }
+    catch(e){ toast(e.message, 'bad'); }
   },
 
   downloadPayCsv(){

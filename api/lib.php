@@ -31,6 +31,30 @@ function shGhiLoi(string $chu): void {
   @file_put_contents($f . '/loi.log', date('Y-m-d H:i:s') . ' ' . ($_SERVER['REQUEST_URI'] ?? '') . ' '
     . (isset($GLOBALS['action']) ? '[' . $GLOBALS['action'] . '] ' : '') . $chu . "\n", FILE_APPEND);
 }
+/* Đọc nhật ký lỗi (api/data/loi.log), mới nhất trước. Mỗi dòng:
+   "Y-m-d H:i:s <đường dẫn> [lệnh] <câu lỗi>". */
+function shLoiFile(): string {
+  return (defined('SH_DB_FILE') ? dirname(SH_DB_FILE) : __DIR__ . '/data') . '/loi.log';
+}
+function shLoiDoc(int $toiDa = 300): array {
+  $f = shLoiFile();
+  if (!is_file($f)) return [];
+  $ds = array_slice(@file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [], -$toiDa);
+  $ra = [];
+  foreach (array_reverse($ds) as $l) {
+    if (!preg_match('/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\S*) (?:\[([a-z_0-9]+)\] )?(.*)$/u', $l, $m)) continue;
+    $ra[] = ['at' => (int)strtotime($m[1]), 'action' => $m[3], 'msg' => $m[4]];
+  }
+  return $ra;
+}
+/* Số lỗi mới kể từ lần người này mở màn Lỗi máy chủ. */
+function shLoiMoi(int $uid): int {
+  $moc = (int)shSetting('loi_seen_' . $uid, '0');
+  $n = 0;
+  foreach (shLoiDoc(200) as $l) if ($l['at'] > $moc) $n++;
+  return $n;
+}
+
 function shTraLoi(string $chu): void {
   if (!headers_sent()) {
     http_response_code(500);
@@ -203,6 +227,8 @@ function shMigrate(PDO $pdo): void {
   shAddColumn($pdo, 'employees',    'start_date',    "TEXT NOT NULL DEFAULT ''");
   shAddColumn($pdo, 'employees',    'train_end',     "TEXT NOT NULL DEFAULT ''");
   shAddColumn($pdo, 'employees',    'level_hold',    'INTEGER NOT NULL DEFAULT -1');
+  /* Nhân viên quên chấm ra tự báo giờ về thật; quản lý duyệt thì thành giờ ra. */
+  shAddColumn($pdo, 'attendance',   'out_claim',     'INTEGER');
   /* Thiết bị đăng nhập: địa chỉ mạng + cách vào (mật khẩu / mã máy quầy) —
      để chủ xem tài khoản nào đang mở trên máy nào, lạ thì đá ra. */
   shAddColumn($pdo, 'sessions',     'ip',            "TEXT NOT NULL DEFAULT ''");
@@ -672,7 +698,10 @@ function shBacLuong(): array {
 function shDieuKienCC(): array {
   return ['buoi' => (int)shSetting('cc_min_buoi', '14'),
           'tre'  => (int)shSetting('cc_max_tre', '3'),
-          'phut' => (int)shSetting('cc_max_phut', '10')];
+          'phut' => (int)shSetting('cc_max_phut', '10'),
+          /* Bấm chấm công trễ tới chừng này phút thì CHƯA tính là đi trễ: mở
+             cửa, bật máy rồi mới bấm được, nên 05:02 không phải là trễ. */
+          'du'   => (int)shSetting('cc_du_phut', '5')];
 }
 
 /* Số tháng tròn từ ngày bắt đầu tới một ngày. 15/10 → 14/11 = 0, 15/11 = 1. */
@@ -721,59 +750,127 @@ function shNgayLenLevel(array $emp, string $ngay): string {
    cũ): mọi ngày như trước giờ. */
 function shTraTuNgay(array $emp): string {
   if ((int)($emp['training'] ?? 0)) return '9999-12-31';
-  return (string)($emp['start_date'] ?? '');
+  /* Chỉ cắt giờ trước ngày chính thức với người ĐÃ QUA đào tạo trên app
+     (train_end có ngày). Nhân viên cũ được khai ngày chính thức về sau thì
+     mọi giờ đã làm vẫn tính — không thì bảng lương các tháng cũ tụt về 0. */
+  return ($emp['train_end'] ?? '') !== '' ? (string)($emp['start_date'] ?? '') : '';
 }
 
-/* Công của một tháng để xét thâm niên + chuyên cần: mỗi lần chấm công được
-   gán vào ca gần giờ vào nhất → buổi, đi trễ bao nhiêu phút; đối chiếu với
-   lịch đã xếp → ca xếp mà không đi. Chỉ tính từ ngày chính thức. */
+/* Công của một tháng để xét thâm niên + chuyên cần. Chỉ tính từ ngày chính
+   thức. Mỗi lần chấm công được gán vào một ca:
+   - ưu tiên ca người đó ĐƯỢC XẾP hôm ấy (nếu giờ vào nằm trong khoảng ca);
+   - không thì ca có giờ bắt đầu gần giờ vào nhất.
+   Buổi: phải làm từ NỬA CA trở lên mới tính một buổi (vào trực hộ 2 tiếng
+   không thành một buổi chuyên cần).
+   Trễ: phút vào so với giờ bắt đầu ca, quá số phút "dư" mới tính. Người
+   KHÔNG được xếp ca đó mà vào muộn hơn 1 tiếng là trực thay giữa ca, không
+   phải đi trễ.
+   Vắng: ca đã xếp (ngày đã qua) mà không có lần chấm công nào. */
 function shCongXet(array $emp, string $month): array {
   $eid = (int)$emp['id'];
   $tu  = max($month . '-01', (string)($emp['start_date'] ?? ''));
   $den = date('Y-m-t', strtotime($month . '-01'));
   $kq  = ['buoi' => 0, 'tre' => [], 'vang' => [], 'gio_lv' => []];
   if ((string)($emp['start_date'] ?? '') === '' || (int)($emp['training'] ?? 0) || $tu > $den) return $kq;
+  $dk = shDieuKienCC();
 
-  $ca = db()->query('SELECT id, name, start_time, end_time FROM shifts WHERE active = 1 ORDER BY sort')->fetchAll();
+  $ca = [];
+  foreach (db()->query('SELECT id, name, start_time, end_time FROM shifts WHERE active = 1 ORDER BY sort')->fetchAll() as $c)
+    $ca[(int)$c['id']] = $c;
+  $st = db()->prepare('SELECT DISTINCT work_date, shift_id FROM assignments
+                        WHERE employee_id = ? AND work_date BETWEEN ? AND ? ORDER BY work_date, shift_id');
+  $st->execute([$eid, $tu, $den]);
+  $xep = [];
+  foreach ($st->fetchAll() as $x) $xep[$x['work_date'] . '|' . (int)$x['shift_id']] = true;
+
   $st = db()->prepare('SELECT work_date, clock_in_at, clock_out_at FROM attendance
                         WHERE employee_id = ? AND work_date BETWEEN ? AND ? AND clock_out_at IS NOT NULL
                         ORDER BY clock_in_at');
   $st->execute([$eid, $tu, $den]);
-  $daDi = [];
+  $di = [];      /* "ngày|ca" → ['vao' => lần vào sớm nhất, 'giay' => tổng giây, 'bd', 'dai', 'ca'] */
   foreach ($st->fetchAll() as $a) {
-    $d = $a['work_date']; $vao = (int)$a['clock_in_at'];
-    /* Ca có giờ bắt đầu gần giờ vào nhất (mà giờ vào còn trước giờ kết thúc). */
-    $chon = null; $lech = PHP_INT_MAX;
-    foreach ($ca as $c) {
+    $d = $a['work_date']; $vao = (int)$a['clock_in_at']; $giay = max(0, (int)$a['clock_out_at'] - $vao);
+    $chon = null; $lech = PHP_INT_MAX; $daXep = false;
+    foreach ($ca as $id => $c) {
       $bd = strtotime("$d {$c['start_time']}"); $kt = strtotime("$d {$c['end_time']}");
       if ($kt <= $bd) $kt += 86400;
-      if ($vao >= $kt) continue;
-      if (abs($vao - $bd) < $lech) { $lech = abs($vao - $bd); $chon = $c + ['bd' => $bd]; }
-    }
-    $khoa = $d . '|' . ($chon ? $chon['id'] : 'x' . $vao);
-    if (!isset($daDi[$khoa])) {
-      $daDi[$khoa] = true;
-      $kq['buoi']++;
-      if ($chon) {
-        $phut = intdiv($vao - $chon['bd'], 60);
-        if ($phut >= 1) $kq['tre'][] = ['date' => $d, 'ca' => $chon['name'], 'phut' => $phut];
+      if ($vao >= $kt) continue;                        // ca đó đã hết lúc người này vào
+      $coXep = isset($xep["$d|$id"]) && $vao >= $bd - 3 * 3600;
+      /* Ca được xếp thắng ca không được xếp; cùng loại thì ca gần giờ vào hơn. */
+      if (($coXep && !$daXep) || ($coXep === $daXep && abs($vao - $bd) < $lech)) {
+        $chon = ['id' => $id, 'bd' => $bd, 'dai' => $kt - $bd, 'ten' => $c['name']];
+        $lech = abs($vao - $bd); $daXep = $coXep;
       }
     }
+    $khoa = $d . '|' . ($chon ? $chon['id'] : 'x' . $vao);
+    if (!isset($di[$khoa])) $di[$khoa] = ['date' => $d, 'vao' => $vao, 'giay' => 0, 'ca' => $chon];
+    $di[$khoa]['giay'] += $giay;
     $lv = shLevelNgay($emp, $d);
-    $kq['gio_lv'][$lv] = ($kq['gio_lv'][$lv] ?? 0) + ((int)$a['clock_out_at'] - $vao) / 3600;
+    $kq['gio_lv'][$lv] = ($kq['gio_lv'][$lv] ?? 0) + $giay / 3600;
   }
 
-  /* Ca đã xếp (ngày đã qua) mà không có lần chấm công nào khớp. */
-  $tenCa = []; foreach ($ca as $c) $tenCa[(int)$c['id']] = $c['name'];
-  $st = db()->prepare('SELECT DISTINCT work_date, shift_id FROM assignments
-                        WHERE employee_id = ? AND work_date BETWEEN ? AND ? AND work_date < ?
-                        ORDER BY work_date, shift_id');
-  $st->execute([$eid, $tu, $den, shToday()]);
-  foreach ($st->fetchAll() as $x)
-    if (!isset($daDi[$x['work_date'] . '|' . $x['shift_id']]))
-      $kq['vang'][] = ['date' => $x['work_date'], 'ca' => $tenCa[(int)$x['shift_id']] ?? 'ca'];
+  foreach ($di as $khoa => $b) {
+    $c = $b['ca'];
+    if ($b['giay'] >= ($c ? $c['dai'] / 2 : 3 * 3600)) $kq['buoi']++;
+    if (!$c) continue;
+    $phut = intdiv($b['vao'] - $c['bd'], 60);
+    if ($phut > $dk['du'] && (isset($xep[$khoa]) || $phut <= 60))
+      $kq['tre'][] = ['date' => $b['date'], 'ca' => $c['ten'], 'phut' => $phut];
+  }
+
+  $homNay = shToday();
+  foreach ($xep as $khoa => $_) {
+    [$d, $sid] = explode('|', $khoa);
+    if ($d < $homNay && !isset($di[$khoa]))
+      $kq['vang'][] = ['date' => $d, 'ca' => isset($ca[(int)$sid]) ? $ca[(int)$sid]['name'] : 'ca'];
+  }
   ksort($kq['gio_lv']);
   return $kq;
+}
+
+/* Những ca có vấn đề trong tháng của một người — đưa lên đầu bảng lương để
+   quản lý sửa TRƯỚC khi trả: ca dài bất thường (quên chấm ra rồi hôm sau mới
+   bấm → cả trăm giờ công khống), ca máy tự đóng 0 giờ, ca còn đang mở. */
+function shCaCanXem(int $eid, string $month): array {
+  $st = db()->prepare("SELECT id, work_date, clock_in_at, clock_out_at, flags FROM attendance
+                        WHERE employee_id = ? AND work_date LIKE ?
+                          AND (clock_out_at IS NULL OR flags LIKE '%TOO_LONG%' OR flags LIKE '%NO_CLOCK_OUT%')
+                        ORDER BY clock_in_at");
+  $st->execute([$eid, $month . '-%']);
+  $ra = [];
+  foreach ($st->fetchAll() as $a) {
+    $mo  = $a['clock_out_at'] === null;
+    $gio = $mo ? 0 : round(((int)$a['clock_out_at'] - (int)$a['clock_in_at']) / 3600, 1);
+    $ra[] = ['id' => (int)$a['id'], 'date' => $a['work_date'], 'in' => (int)$a['clock_in_at'], 'hours' => $gio,
+             'kind' => $mo ? 'open' : (strpos((string)$a['flags'], 'TOO_LONG') !== false ? 'long' : 'auto')];
+  }
+  return $ra;
+}
+
+/* Đóng những ca bị bỏ quên (mở quá SH_MAX_SHIFT_HOURS). Trước đây chỉ
+   cron.php làm việc này — mà máy chủ chưa đặt cron thì không bao giờ chạy:
+   người quên bấm "Ra ca" hôm sau phải bấm Ra ca rồi mới Vào ca được, và ca
+   cũ thành 70–90 giờ công khống. Giờ index.php gọi ở mọi lệnh (một câu truy
+   vấn nhỏ), cron.php vẫn gọi nếu có.
+
+   Đóng vào đâu? KHÔNG đóng vào lúc này — người đó về từ tối qua, ghi giờ ra
+   là sáng nay thì thành 19 tiếng công khống. Đóng đúng bằng giờ vào (0 giờ
+   công) rồi gắn cờ để quản lý điền giờ ra thật — thà thiếu rồi sửa, còn hơn
+   tự cộng tiền cho người ta mà không ai kiểm. */
+function shDongCaQuen(): array {
+  $gioMax = defined('SH_MAX_SHIFT_HOURS') ? SH_MAX_SHIFT_HOURS : 14;
+  $st = db()->prepare('SELECT a.id, a.clock_in_at, e.name FROM attendance a JOIN employees e ON e.id = a.employee_id
+                        WHERE a.clock_out_at IS NULL AND a.clock_in_at < ?');
+  $st->execute([time() - $gioMax * 3600]);
+  $ra = [];
+  foreach ($st->fetchAll() as $r) {
+    db()->prepare('UPDATE attendance SET clock_out_at = clock_in_at, out_method = ? WHERE id = ? AND clock_out_at IS NULL')
+        ->execute(['auto', (int)$r['id']]);
+    shAddFlag((int)$r['id'], 'NO_CLOCK_OUT');
+    shAudit(null, 'cron_close_shift', "{$r['name']} vào lúc " . date('d/m H:i', (int)$r['clock_in_at']) . ', quên chấm ra');
+    $ra[] = "đóng ca bỏ quên: {$r['name']} (vào " . date('d/m H:i', (int)$r['clock_in_at']) . ')';
+  }
+  return $ra;
 }
 
 /* Số buổi đã đi trong giai đoạn đào tạo (trước ngày chính thức). */

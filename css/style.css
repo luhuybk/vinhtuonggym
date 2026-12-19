@@ -1159,3 +1159,35 @@ table.pl tfoot td{padding:0;border-bottom:0;background:var(--bg3)}
   .plghi:empty{display:none}
   table.pl tfoot td{border-radius:var(--r)}
 }
+.plcanh{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;border-color:color-mix(in srgb,var(--warn) 55%,transparent);background:color-mix(in srgb,var(--warn) 6%,var(--bg2))}
+.plcanh>.grow>b{color:var(--warn)}
+.plcanh ul{margin:6px 0 6px;padding-left:18px;font-size:13.5px;line-height:1.55}
+
+/* ---------------- bảng tổng lương cả nhóm ---------------- */
+table.pl.plall{table-layout:auto}
+table.plall tbody tr.all{cursor:pointer}
+table.plall tbody td{vertical-align:middle}
+table.pl.plall td.pltien{padding-top:12px}
+table.plall td.plso{font-size:14px}
+table.plall td.plgui{white-space:nowrap}
+.zero{color:var(--tx3)}
+.plrot{color:var(--bad);font-size:12.5px}
+table.pl.plall tfoot td{padding:13px 14px;font-weight:700;background:var(--bg3);border-bottom:0}
+table.pl.plall tfoot td.pltien{color:var(--ok);font-size:17px}
+@media (max-width:719px){
+  table.pl.plall tbody tr.plrow{grid-template-columns:1fr 1fr 1fr;grid-template-areas:none;align-items:start}
+  table.pl.plall td.plkhoan{grid-area:auto;grid-column:1/-1;grid-row:1}
+  table.pl.plall td.plso,table.pl.plall td.pltien{grid-area:auto}
+  table.pl.plall td.pltien{text-align:left;font-size:15px}
+  table.pl.plall td.pltien::before{content:"Tổng";display:block;font-size:10.5px;font-weight:500;text-transform:uppercase;letter-spacing:.05em;color:var(--tx3);margin-bottom:2px}
+  table.pl.plall td.plgui{grid-area:auto;grid-column:1/-1}
+  table.pl.plall tfoot{display:none}
+}
+
+/* ---------------- nhắc quên chấm ra + nhật ký lỗi ---------------- */
+.quenra{margin-bottom:16px}
+.quendong{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line);font-size:14px}
+.quengio{padding:8px 10px;border-radius:10px;background:var(--bg3);border:1px solid var(--line);color:var(--tx);font-size:15px;min-width:120px}
+.plcanh .list .item{align-items:center;gap:8px;flex-wrap:wrap}
+.loimoi{border-color:color-mix(in srgb,var(--bad) 45%,transparent)}
+.loidong code{display:block;white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.45;color:var(--tx)}

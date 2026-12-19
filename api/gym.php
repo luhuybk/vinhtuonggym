@@ -1043,9 +1043,18 @@ case 'member_del': {
     out(['ok' => false, 'error' => 'Người này có khoản đóng tiền chưa chốt ca. Xoá khoản đó trước, không thì két lệch.'], 409);
   if (gNo($id) !== 0)
     out(['ok' => false, 'error' => 'Người này còn công nợ ' . number_format(gNo($id), 0, ',', '.') . 'đ — thu hoặc xoá khoản nợ trước.'], 409);
+  /* Đã từng ghi nợ / trả nợ (dù nay hết nợ): các lần trả là tiền thật đã vào
+     két của những ca đã chốt. Xoá hồ sơ thì sổ két mất dòng — trước đây chỗ
+     này văng "Máy chủ gặp lỗi" vì ràng buộc dữ liệu; giờ nói rõ lý do. */
+  $st = db()->prepare("SELECT (SELECT COUNT(*) FROM debt_payments WHERE member_id = ?)
+                            + (SELECT COUNT(*) FROM sales WHERE member_id = ? AND method = 'debt')");
+  $st->execute([$id, $id]);
+  if ((int)$st->fetchColumn() > 0)
+    out(['ok' => false, 'error' => 'Người này có lịch sử ghi nợ / trả nợ nên không xoá được (để giữ đúng sổ két các ca cũ). Không dùng nữa thì tắt "Cho ghi nợ" trong hồ sơ.'], 409);
   $st = db()->prepare('SELECT name FROM members WHERE id = ?');
   $st->execute([$id]);
   $ten = (string)$st->fetchColumn();
+  if ($ten === '') out(['ok' => false, 'error' => 'Không còn hồ sơ này.'], 404);
   db()->prepare('DELETE FROM members WHERE id = ?')->execute([$id]);
   shAudit((int)$u['id'], 'member_del', "#$id $ten");
   out(['ok' => true]);
@@ -2902,13 +2911,37 @@ case 'card_review': {
   out(['ok' => true]);
 }
 
-/* Chủ xem các lỗi máy chủ gần đây (api/data/loi.log) — chụp gửi người sửa. */
+/* Chủ / quản lý xem lỗi gần đây (api/data/loi.log): lỗi máy chủ lẫn lỗi
+   giao diện trên máy người dùng. Lỗi giống nhau gom một dòng kèm số lần —
+   một lỗi lặp 50 lần không được đẩy 49 lỗi khác ra khỏi màn hình. */
 case 'loi_log': {
-  shRequireManager();
-  $f = (defined('SH_DB_FILE') ? dirname(SH_DB_FILE) : __DIR__ . '/data') . '/loi.log';
-  $ds = is_file($f) ? array_slice(file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [], -40) : [];
-  out(['ok' => true, 'rows' => array_reverse($ds), 'php' => PHP_VERSION,
-       'sqlite' => (string)db()->query('SELECT sqlite_version()')->fetchColumn()]);
+  $u   = shRequireManager();
+  $moc = (int)shSetting('loi_seen_' . (int)$u['id'], '0');
+  $nhom = [];
+  foreach (shLoiDoc(400) as $l) {
+    /* Bỏ phần đuôi riêng từng lần (tên người, máy) khi gom lỗi giao diện. */
+    $goc = strncmp($l['msg'], 'JS: ', 4) === 0 ? explode(' · ', $l['msg'])[0] : $l['msg'];
+    $k = $l['action'] . '|' . $goc;
+    if (!isset($nhom[$k]))
+      $nhom[$k] = ['msg' => $goc, 'action' => $l['action'], 'kind' => strncmp($goc, 'JS: ', 4) === 0 ? 'js' : 'php',
+                   'count' => 0, 'last' => $l['at'], 'first' => $l['at'], 'new' => 0,
+                   'who' => strncmp($l['msg'], 'JS: ', 4) === 0 ? implode(' · ', array_slice(explode(' · ', $l['msg']), 1)) : ''];
+    $nhom[$k]['count']++;
+    $nhom[$k]['first'] = min($nhom[$k]['first'], $l['at']);
+    if ($l['at'] > $moc) $nhom[$k]['new']++;
+  }
+  shSetSetting('loi_seen_' . (int)$u['id'], (string)time());
+  out(['ok' => true, 'groups' => array_slice(array_values($nhom), 0, 60), 'php' => PHP_VERSION,
+       'sqlite' => (string)db()->query('SELECT sqlite_version()')->fetchColumn(),
+       'size' => (int)@filesize(shLoiFile())]);
+}
+
+case 'loi_clear': {
+  $u = shRequireUser();
+  if ($u['role'] !== 'owner') out(['ok' => false, 'error' => 'Chỉ chủ quán xoá được nhật ký lỗi.'], 403);
+  @file_put_contents(shLoiFile(), '');
+  shAudit((int)$u['id'], 'loi_clear', '');
+  out(['ok' => true]);
 }
 
 /* ===== bộ phận ===== */

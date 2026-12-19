@@ -50,6 +50,10 @@ register_shutdown_function(function () {
   } catch (Throwable $e) { /* sao lưu hỏng không được làm hỏng lệnh chính */ }
 });
 
+/* Ca bỏ quên: đóng ngay tại đây, không chờ cron (máy chủ có thể chưa đặt
+   cron bao giờ). Hỏng thì bỏ qua — không được làm hỏng lệnh chính. */
+if ($action !== 'login') { try { shDongCaQuen(); } catch (Throwable $e) {} }
+
 /* ---------------- các lệnh ---------------- */
 
 switch ($action) {
@@ -480,7 +484,67 @@ case 'my_status': {
     'department_id' => $open && $open['department_id'] !== null
                      ? (int)$open['department_id'] : null,
     'last_department_id' => $bpGanNhat === false ? null : (int)$bpGanNhat,
+    'forgot'    => shCaQuenCuaToi((int)$u['id']),
   ]);
+}
+
+/* Nhân viên quên chấm ra tự báo giờ về thật. Chưa tính công ngay — quản lý
+   bấm duyệt (màn Hôm nay) thì mới thành giờ ra. */
+case 'forgot_claim': {
+  $u  = shRequireUser();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT * FROM attendance WHERE id = ? AND employee_id = ?');
+  $st->execute([$id, (int)$u['id']]);
+  $a = $st->fetch();
+  if (!$a || !preg_match('/TOO_LONG|NO_CLOCK_OUT/', (string)$a['flags']))
+    out(['ok' => false, 'error' => 'Ca này không còn cần báo giờ về nữa.'], 404);
+  if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', (string)inp('time', '')))
+    out(['ok' => false, 'error' => 'Giờ về chưa đúng dạng giờ:phút.'], 400);
+  $vao = (int)$a['clock_in_at'];
+  $ra  = strtotime(date('Y-m-d', $vao) . ' ' . inp('time'));
+  if ($ra <= $vao) $ra += 86400;                       // ca tối về sau nửa đêm
+  if ($ra - $vao > SH_MAX_SHIFT_HOURS * 3600)
+    out(['ok' => false, 'error' => 'Giờ về này làm ca dài hơn ' . SH_MAX_SHIFT_HOURS . ' tiếng — xem lại giúp.'], 400);
+  db()->prepare('UPDATE attendance SET out_claim = ? WHERE id = ?')->execute([$ra, $id]);
+  shAudit((int)$u['id'], 'forgot_claim', "#$id báo về " . date('d/m H:i', $ra));
+  out(['ok' => true, 'claim' => date('H:i', $ra)]);
+}
+
+/* Quản lý duyệt giờ về nhân viên báo: thành giờ ra thật, gỡ cờ, để lại vết. */
+case 'forgot_approve': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT * FROM attendance WHERE id = ?');
+  $st->execute([$id]);
+  $a = $st->fetch();
+  if (!$a || $a['out_claim'] === null) out(['ok' => false, 'error' => 'Ca này chưa có giờ về nào được báo.'], 404);
+  $vao = (int)$a['clock_in_at']; $ra = (int)$a['out_claim']; $now = time();
+  if ($ra <= $vao || $ra - $vao > SH_MAX_SHIFT_HOURS * 3600)
+    out(['ok' => false, 'error' => 'Giờ về được báo không hợp lý — bấm "sửa" để điền tay.'], 400);
+  db()->prepare('INSERT INTO attendance_edits (attendance_id, requested_by, field, old_value, new_value, reason,
+                                               status, decided_by, decided_at, created_at)
+                 VALUES (?,?,?,?,?,?,?,?,?,?)')
+      ->execute([$id, (int)$a['employee_id'], 'clock_out_at', $a['clock_out_at'] !== null ? (int)$a['clock_out_at'] : null,
+                 $ra, 'quên chấm ra — nhân viên báo giờ về', 'approved', (int)$u['id'], $now, $now]);
+  db()->prepare('UPDATE attendance SET clock_out_at = ?, out_claim = NULL WHERE id = ?')->execute([$ra, $id]);
+  shAddFlag($id, 'EDITED');
+  shDelFlag($id, 'NO_CLOCK_OUT');
+  shDelFlag($id, 'TOO_LONG');
+  shAudit((int)$u['id'], 'forgot_approve', "#$id nv{$a['employee_id']} " . date('d/m H:i', $vao) . '→' . date('H:i', $ra));
+  out(['ok' => true]);
+}
+
+/* Lỗi JavaScript trên máy người dùng (trắng trang, bấm không ăn…) — ghi
+   chung nhật ký với lỗi máy chủ để chủ thấy mà báo. Phải đăng nhập mới ghi
+   được, và nhật ký quá 1 MB thì thôi — không cho ai làm đầy ổ đĩa. */
+case 'client_error': {
+  $u = shRequireUser();
+  if ((int)@filesize(shLoiFile()) < (1 << 20)) {
+    $cat = function ($v, $n) { return mb_substr(preg_replace('/\s+/u', ' ', (string)$v), 0, $n); };
+    shGhiLoi('JS: ' . $cat(inp('msg', ''), 300) . ' @ ' . $cat(basename((string)inp('src', '')), 60) . ':' . (int)inp('line', 0)
+             . ' · ' . $u['name'] . ' · ' . $cat($_SERVER['HTTP_USER_AGENT'] ?? '', 90));
+  }
+  out(['ok' => true]);
 }
 
 /* Bảng công của chính mình trong một tháng. Nhân viên tự đối chiếu được,
@@ -518,7 +582,7 @@ case 'my_timesheet': {
 /* Màn hình đầu tiên quản lý mở mỗi sáng: ai đang trong ca, ai đã về,
    ca nào có cờ đỏ cần ngó. */
 case 'today': {
-  shRequireManager();
+  $u = shRequireManager();
   $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)inp('date', ''))
         ? (string)inp('date') : shToday();
   $now  = time();
@@ -547,7 +611,25 @@ case 'today': {
       'flags'     => array_values(array_filter(explode(',', (string)$r['flags']))),
     ];
   }
-  out(['ok' => true, 'date' => $date, 'rows' => $rows]);
+  /* Ca những ngày trước còn treo cờ cần sửa (quên chấm ra, dài bất thường).
+     Trước đây màn Hôm nay chỉ đếm cờ của đúng hôm nay — ca quên chấm ra
+     tối qua trôi mất, tới lúc làm lương mới lòi ra. */
+  $st = db()->prepare("SELECT a.id, a.employee_id, e.name, a.work_date, a.clock_in_at, a.clock_out_at, a.flags, a.out_claim
+                         FROM attendance a JOIN employees e ON e.id = a.employee_id
+                        WHERE a.work_date >= ? AND a.work_date < ?
+                          AND (a.flags LIKE '%TOO_LONG%' OR a.flags LIKE '%NO_CLOCK_OUT%')
+                        ORDER BY a.clock_in_at DESC LIMIT 20");
+  $st->execute([shAddDays($date, -62), $date]);
+  $xem = [];
+  foreach ($st->fetchAll() as $r)
+    $xem[] = ['id' => (int)$r['id'], 'employee_id' => (int)$r['employee_id'], 'employee' => $r['name'],
+              'date' => $r['work_date'], 'in' => date('H:i', (int)$r['clock_in_at']),
+              'hours' => round(max(0, (int)$r['clock_out_at'] - (int)$r['clock_in_at']) / 3600, 1),
+              'kind' => strpos((string)$r['flags'], 'TOO_LONG') !== false ? 'long' : 'auto',
+              /* Nhân viên đã tự báo giờ về → quản lý duyệt một chạm. */
+              'claim' => $r['out_claim'] !== null ? date('H:i', (int)$r['out_claim']) : null,
+              'claim_hours' => $r['out_claim'] !== null ? round(((int)$r['out_claim'] - (int)$r['clock_in_at']) / 3600, 2) : null];
+  out(['ok' => true, 'date' => $date, 'rows' => $rows, 'review' => $xem, 'loi_moi' => shLoiMoi((int)$u['id'])]);
 }
 
 /* Bảng công cả quán trong tháng, gom theo người — số để trả lương.
@@ -1344,6 +1426,7 @@ case 'attendance_save': {
     /* Đã điền giờ ra tử tế thì không còn là "quên chấm ra" nữa. Cờ TOO_LONG
        cũng vậy — nếu ca sau khi sửa đã về mức bình thường. */
     if ($tOut !== null && $tOut > $tIn) shDelFlag($id, 'NO_CLOCK_OUT');
+    if ($tOut !== null) db()->prepare('UPDATE attendance SET out_claim = NULL WHERE id = ?')->execute([$id]);
     if ($tOut !== null && ($tOut - $tIn) / 3600 <= SH_MAX_SHIFT_HOURS) shDelFlag($id, 'TOO_LONG');
 
     shAudit((int)$u['id'], 'attendance_edit',
@@ -1429,6 +1512,53 @@ case 'payroll_get': {
   $d = shBangLuong($eid, $month, inp('department_id') !== null ? (int)inp('department_id') : null);
   $d['published'] = shLuongDaGui($eid, $month);
   out($d);
+}
+
+/* Bảng tổng lương cả nhóm một tháng: mỗi người một dòng, tách lương giờ /
+   thâm niên / chuyên cần / khoản khác, kèm đã gửi chưa và ca còn lỗi. Dùng
+   đúng hàm của bảng từng người nên hai nơi không bao giờ lệch số. */
+case 'payroll_summary': {
+  shRequireManager();
+  $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', '')) ? (string)inp('month') : date('Y-m');
+  $st = db()->prepare("SELECT id, name, role, active, training, start_date, train_end, level_hold FROM employees
+                        WHERE deleted = 0 AND role <> 'counter'
+                          AND (active = 1 OR id IN (SELECT employee_id FROM payroll_items WHERE month = ?))
+                        ORDER BY active DESC, name");
+  $st->execute([$month]);
+  $gui = [];
+  $g = db()->prepare('SELECT employee_id, sig, total, published_at, seen_at FROM payroll_published WHERE month = ?');
+  $g->execute([$month]);
+  foreach ($g->fetchAll() as $r) $gui[(int)$r['employee_id']] = $r;
+  $cuoi = date('Y-m-t', strtotime($month . '-01'));
+  $rows = []; $tong = ['hours' => 0.0, 'gio' => 0.0, 'tn' => 0.0, 'cc' => 0.0, 'khac' => 0.0, 'total' => 0.0];
+  foreach ($st->fetchAll() as $e) {
+    $id = (int)$e['id'];
+    $du = shBangLuongDu($id, $month);
+    $r  = ['id' => $id, 'name' => $e['name'], 'active' => (int)$e['active'], 'training' => (int)$e['training'],
+           'level' => shLevelNgay($e, $cuoi), 'hours' => 0.0, 'gio' => 0.0, 'tn' => 0.0, 'cc' => 0.0, 'khac' => 0.0,
+           'cc_dat' => null, 'total' => $du['total'], 'ca_loi' => count(shCaCanXem($id, $month)), 'sent' => null];
+    foreach ($du['sheets'] as $b) {
+      $r['hours'] = max($r['hours'], (float)$b['hours']);
+      foreach ($b['rows'] as $x) {
+        /* Đang đào tạo / chưa chính thức thì chưa xét chuyên cần — để trống,
+           đừng ghi "không đạt". */
+        if ($x['source'] === 'cc') { $r['cc'] += $x['amount']; if (!$r['training'] && $r['level'] >= 0) $r['cc_dat'] = $x['qty'] > 0; }
+        elseif ($x['source'] === 'tn' || ($x['source'] === 'hours' && mb_stripos($x['label'], 'thâm niên') === 0)) $r['tn'] += $x['amount'];
+        elseif ($x['source'] === 'hours') $r['gio'] += $x['amount'];
+        else $r['khac'] += $x['amount'];
+      }
+    }
+    if (isset($gui[$id]))
+      $r['sent'] = ['at' => (int)$gui[$id]['published_at'], 'seen' => (int)$gui[$id]['seen_at'] > 0,
+                    'changed' => shLuongDau($du) !== $gui[$id]['sig']];
+    /* Chủ / quản lý không đứng ca, bảng trắng trơn thì khỏi hiện cho rối. */
+    if ($e['role'] !== 'staff' && abs($r['total']) < 0.05 && $r['hours'] <= 0 && !$r['sent']) continue;
+    foreach ($tong as $k => $_) $tong[$k] += $r[$k];
+    foreach (['gio', 'tn', 'cc', 'khac', 'total'] as $k) $r[$k] = round($r[$k], 1);
+    $rows[] = $r;
+  }
+  foreach ($tong as $k => $v) $tong[$k] = round($v, $k === 'hours' ? 2 : 1);
+  out(['ok' => true, 'month' => $month, 'rows' => $rows, 'sum' => $tong]);
 }
 
 /* Chép nguyên các khoản của tháng trước sang tháng này.
@@ -1739,13 +1869,14 @@ case 'luong_level_save': {
   if (inp('cc_buoi') !== null) shSetSetting('cc_min_buoi', (string)max(0, min(62, (int)inp('cc_buoi'))));
   if (inp('cc_tre')  !== null) shSetSetting('cc_max_tre',  (string)max(0, min(31, (int)inp('cc_tre'))));
   if (inp('cc_phut') !== null) shSetSetting('cc_max_phut', (string)max(0, min(240, (int)inp('cc_phut'))));
+  if (inp('cc_du')   !== null) shSetSetting('cc_du_phut',  (string)max(0, min(60, (int)inp('cc_du'))));
   shAudit((int)$u['id'], 'luong_level_save', json_encode($ra));
   out(['ok' => true]);
 }
 
 case 'luong_level_get': {
   shRequireManager();
-  out(['ok' => true, 'levels' => shBacLuong(), 'cc' => shDieuKienCC()]);
+  out(['ok' => true, 'levels' => shBacLuong(), 'cc' => shDieuKienCC()]);   // cc: buoi, tre, phut, du
 }
 
 case 'employee_save': {
@@ -2167,13 +2298,14 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
       if ($cong['vang']) $loi[] = 'vắng ' . count($cong['vang']) . ' ca đã xếp (' . implode(', ', array_map(function ($v) {
           return date('d/m', strtotime($v['date'])) . ' ' . mb_strtolower($v['ca']); }, array_slice($cong['vang'], 0, 3))) . ')';
       if (count($tre) > $dk['tre']) $loi[] = 'trễ ' . count($tre) . ' lần (tối đa ' . $dk['tre'] . ')';
-      if ($treQua) $loi[] = 'có lần trễ quá ' . $dk['phut'] . ' phút (' . implode(', ', array_map(function ($t) {
-          return date('d/m', strtotime($t['date'])) . ' ' . $t['phut'] . 'p'; }, array_slice(array_values($treQua), 0, 3))) . ')';
+      if ($treQua) $loi[] = 'có ' . count($treQua) . ' lần trễ quá ' . $dk['phut'] . ' phút';
       $tuDong = !$loi;
       $che = (float)$r['qty'];                 // -1 tự động, 1 đạt, 0 không đạt (quản lý chọn)
       $dat = $che < 0 ? $tuDong : $che > 0;
       $ghi = $cong['buoi'] . '/' . $dk['buoi'] . ' buổi'
-           . ($tre ? ' · trễ ' . count($tre) . ' lần' : ' · không trễ')
+           . ($tre ? ' · trễ ' . count($tre) . ' lần (' . implode(', ', array_map(function ($t) {
+               return date('d/m', strtotime($t['date'])) . ' ' . $t['phut'] . 'p'; }, array_slice($tre, 0, 5))) . (count($tre) > 5 ? '…' : '') . ')'
+                   : ' · không trễ')
            . ($loi ? ' — ' . implode('; ', $loi) : ' — đạt')
            . ($che >= 0 ? ' · quản lý chọn: ' . ($che > 0 ? 'ĐẠT' : 'KHÔNG ĐẠT') : '');
       $d = $mot($r['label'] . ' · Level ' . $lv, $dat ? 1 : 0, $muc, $ghi);
@@ -2427,9 +2559,27 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
     'unassigned_hours' => isset($secsBp[0]) ? round($secsBp[0] / 3600, 2) : 0,
     'total'    => round($tong, 1),
     'hd'       => shThongTinHd($emp, $month),
+    'ca_loi'   => shCaCanXem($eid, $month),
     'can_copy' => ((int)$st->fetchColumn()) > 0,
     'prev_month' => $truoc,
   ];
+}
+
+/* Ca của chính mình còn treo vì quên chấm ra (40 ngày gần đây) — để nhắc
+   ngay trên màn chấm công và cho tự báo giờ về. */
+function shCaQuenCuaToi(int $eid): array {
+  $st = db()->prepare("SELECT id, work_date, clock_in_at, clock_out_at, flags, out_claim FROM attendance
+                        WHERE employee_id = ? AND work_date >= ? AND clock_out_at IS NOT NULL
+                          AND (flags LIKE '%TOO_LONG%' OR flags LIKE '%NO_CLOCK_OUT%')
+                        ORDER BY clock_in_at DESC LIMIT 5");
+  $st->execute([$eid, shAddDays(shToday(), -40)]);
+  $ra = [];
+  foreach ($st->fetchAll() as $a)
+    $ra[] = ['id' => (int)$a['id'], 'date' => $a['work_date'], 'in' => date('H:i', (int)$a['clock_in_at']),
+             'hours' => round(((int)$a['clock_out_at'] - (int)$a['clock_in_at']) / 3600, 1),
+             'kind' => strpos((string)$a['flags'], 'TOO_LONG') !== false ? 'long' : 'auto',
+             'claim' => $a['out_claim'] !== null ? date('H:i', (int)$a['out_claim']) : null];
+  return $ra;
 }
 
 /* Dòng tóm tắt hợp đồng cho đầu bảng lương: Level, buổi đào tạo, nhắc
@@ -2492,6 +2642,12 @@ function shLuuHopDong(int $id, int $nguoiSua): void {
   $sd  = inp('start_date') !== null ? (string)inp('start_date') : (string)$cu['start_date'];
   if ($sd !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $sd)) $sd = (string)$cu['start_date'];
   $giu = inp('level_hold') !== null ? max(-1, min(7, (int)inp('level_hold'))) : (int)$cu['level_hold'];
+  /* Máy quầy không phải người làm ca; chủ / quản lý không qua đào tạo. */
+  $st = db()->prepare('SELECT role, seniority FROM employees WHERE id = ?');
+  $st->execute([$id]);
+  $nv = $st->fetch();
+  if ($nv && $nv['role'] !== 'staff') $dt = 0;
+  if ($nv && $nv['role'] === 'counter') $sd = '';
   /* Đang đào tạo thì chưa có ngày chính thức — khai cả hai là tự mâu thuẫn. */
   if ($dt) $sd = '';
   db()->prepare('UPDATE employees SET training = ?, start_date = ?, level_hold = ? WHERE id = ?')
@@ -2500,6 +2656,14 @@ function shLuuHopDong(int $id, int $nguoiSua): void {
     if ((int)$cu['training'])
       db()->prepare('UPDATE employees SET train_end = ? WHERE id = ?')->execute([$sd, $id]);
     shDungThuongTuDong($id);
+  }
+  /* Bỏ ngày chính thức (khai nhầm): bảng lương tháng này trở đi quay về
+     dòng thâm niên gõ tay như trước, không để lại hai dòng tự tính bằng 0. */
+  if ($sd === '' && !$dt && (string)$cu['start_date'] !== '') {
+    $thang = date('Y-m');
+    db()->prepare("UPDATE payroll_items SET source = 'hours', rate = ? WHERE employee_id = ? AND month >= ? AND source = 'tn'")
+        ->execute([(float)($nv['seniority'] ?? 0), $id, $thang]);
+    db()->prepare("DELETE FROM payroll_items WHERE employee_id = ? AND month >= ? AND source = 'cc'")->execute([$id, $thang]);
   }
   if ($dt !== (int)$cu['training'] || $sd !== (string)$cu['start_date'] || $giu !== (int)$cu['level_hold'])
     shAudit($nguoiSua, 'employee_contract', "nv$id đào tạo=$dt chính thức=$sd giữ=$giu");
