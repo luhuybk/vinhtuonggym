@@ -193,6 +193,16 @@ function shMigrate(PDO $pdo): void {
      danh sách nhưng còn lịch sử (chấm công, bán hàng…) nên giữ lại dòng. */
   shAddColumn($pdo, 'employees',    'seniority',     'REAL NOT NULL DEFAULT 0');
   shAddColumn($pdo, 'employees',    'deleted',       'INTEGER NOT NULL DEFAULT 0');
+  /* Hợp đồng giao khoán (Phụ lục 01): training = đang học quy trình (vẫn
+     chấm công, đăng ký ca, nhưng không đứng ca một mình, không tính thù
+     lao); start_date = ngày bắt đầu nhận khoán CHÍNH THỨC — mốc tính Level
+     thâm niên; train_end = ngày chuyển từ đào tạo sang chính thức (để nhắc
+     thưởng hoàn thành đào tạo khi đủ 3 tháng); level_hold = giữ Level
+     không vượt quá mức này khi đánh giá chưa đạt (-1 = tự động theo thời gian). */
+  shAddColumn($pdo, 'employees',    'training',      'INTEGER NOT NULL DEFAULT 0');
+  shAddColumn($pdo, 'employees',    'start_date',    "TEXT NOT NULL DEFAULT ''");
+  shAddColumn($pdo, 'employees',    'train_end',     "TEXT NOT NULL DEFAULT ''");
+  shAddColumn($pdo, 'employees',    'level_hold',    'INTEGER NOT NULL DEFAULT -1');
   /* Thiết bị đăng nhập: địa chỉ mạng + cách vào (mật khẩu / mã máy quầy) —
      để chủ xem tài khoản nào đang mở trên máy nào, lạ thì đá ra. */
   shAddColumn($pdo, 'sessions',     'ip',            "TEXT NOT NULL DEFAULT ''");
@@ -640,17 +650,175 @@ function shRate(int $eid, int $deptId = 0): float {
   return (float)$st->fetchColumn();
 }
 
+/* ---------------- Level · thâm niên · chuyên cần ----------------
+
+   Theo Phụ lục 01 hợp đồng giao khoán lễ tân. Mức tiền tính theo NGHÌN
+   ĐỒNG như hệ số lương (2 = 2.000đ/giờ, 150 = 150.000đ). Chỉnh được ở màn
+   Bảng lương; mặc định đúng như hợp đồng v2. */
+function shBacLuong(): array {
+  $mac = [['m' => 0, 'tn' => 0, 'cc' => 100], ['m' => 1, 'tn' => 2, 'cc' => 100],
+          ['m' => 3, 'tn' => 4, 'cc' => 150], ['m' => 7, 'tn' => 6, 'cc' => 200]];
+  $j = json_decode(shSetting('luong_level', ''), true);
+  if (!is_array($j) || !$j) return $mac;
+  $ra = [];
+  foreach ($j as $r) if (is_array($r))
+    $ra[] = ['m' => max(0, (int)($r['m'] ?? 0)), 'tn' => max(0.0, (float)($r['tn'] ?? 0)), 'cc' => max(0.0, (float)($r['cc'] ?? 0))];
+  usort($ra, function ($a, $b) { return $a['m'] <=> $b['m']; });
+  return $ra ?: $mac;
+}
+
+/* Điều kiện chuyên cần: tối thiểu số buổi / tháng, đi trễ tối đa mấy lần,
+   mỗi lần tối đa mấy phút. */
+function shDieuKienCC(): array {
+  return ['buoi' => (int)shSetting('cc_min_buoi', '14'),
+          'tre'  => (int)shSetting('cc_max_tre', '3'),
+          'phut' => (int)shSetting('cc_max_phut', '10')];
+}
+
+/* Số tháng tròn từ ngày bắt đầu tới một ngày. 15/10 → 14/11 = 0, 15/11 = 1. */
+function shSoThangTron(string $tu, string $toi): int {
+  if ($tu === '' || $toi < $tu) return -1;
+  [$y1, $m1, $d1] = array_map('intval', explode('-', $tu));
+  [$y2, $m2, $d2] = array_map('intval', explode('-', $toi));
+  $n = ($y2 - $y1) * 12 + ($m2 - $m1);
+  /* Ngày bắt đầu là 31 mà tháng đích chỉ có 30 ngày thì ngày cuối tháng
+     coi như đủ tháng. */
+  $cuoi = (int)date('t', strtotime(sprintf('%04d-%02d-01', $y2, $m2)));
+  if ($d2 < min($d1, $cuoi)) $n--;
+  return $n;
+}
+
+/* Level của một người vào một ngày: -1 = chưa chính thức (đang đào tạo / chưa
+   có ngày bắt đầu). Giữ Level (đánh giá chưa đạt) thì không vượt mức đó. */
+function shLevelNgay(array $emp, string $ngay): int {
+  $sd = (string)($emp['start_date'] ?? '');
+  $m  = shSoThangTron($sd, $ngay);
+  if ($m < 0) return -1;
+  $lv = 0;
+  foreach (shBacLuong() as $i => $b) if ($m >= $b['m']) $lv = $i;
+  $giu = (int)($emp['level_hold'] ?? -1);
+  return $giu >= 0 ? min($lv, $giu) : $lv;
+}
+
+/* Ngày lên Level kế tiếp (theo thời gian), hoặc '' nếu đã cao nhất. */
+function shNgayLenLevel(array $emp, string $ngay): string {
+  $sd = (string)($emp['start_date'] ?? '');
+  if ($sd === '') return '';
+  $m = shSoThangTron($sd, $ngay);
+  foreach (shBacLuong() as $b) if ($b['m'] > $m) {
+    $d = date('Y-m-d', strtotime($sd . ' +' . $b['m'] . ' months'));
+    /* strtotime tràn sang tháng sau khi ngày không có (31/1 + 1 tháng) —
+       lùi về ngày cuối tháng cho khớp shSoThangTron. */
+    $muon = date('Y-m', strtotime(substr($sd, 0, 7) . '-01 +' . $b['m'] . ' months'));
+    if (substr($d, 0, 7) !== $muon) $d = date('Y-m-t', strtotime($muon . '-01'));
+    return $d;
+  }
+  return '';
+}
+
+/* Ngày đầu tiên giờ công được TRẢ THÙ LAO. Đang đào tạo: không ngày nào
+   ('9999-12-31'); có ngày chính thức: từ ngày đó; chưa khai gì (nhân viên
+   cũ): mọi ngày như trước giờ. */
+function shTraTuNgay(array $emp): string {
+  if ((int)($emp['training'] ?? 0)) return '9999-12-31';
+  return (string)($emp['start_date'] ?? '');
+}
+
+/* Công của một tháng để xét thâm niên + chuyên cần: mỗi lần chấm công được
+   gán vào ca gần giờ vào nhất → buổi, đi trễ bao nhiêu phút; đối chiếu với
+   lịch đã xếp → ca xếp mà không đi. Chỉ tính từ ngày chính thức. */
+function shCongXet(array $emp, string $month): array {
+  $eid = (int)$emp['id'];
+  $tu  = max($month . '-01', (string)($emp['start_date'] ?? ''));
+  $den = date('Y-m-t', strtotime($month . '-01'));
+  $kq  = ['buoi' => 0, 'tre' => [], 'vang' => [], 'gio_lv' => []];
+  if ((string)($emp['start_date'] ?? '') === '' || (int)($emp['training'] ?? 0) || $tu > $den) return $kq;
+
+  $ca = db()->query('SELECT id, name, start_time, end_time FROM shifts WHERE active = 1 ORDER BY sort')->fetchAll();
+  $st = db()->prepare('SELECT work_date, clock_in_at, clock_out_at FROM attendance
+                        WHERE employee_id = ? AND work_date BETWEEN ? AND ? AND clock_out_at IS NOT NULL
+                        ORDER BY clock_in_at');
+  $st->execute([$eid, $tu, $den]);
+  $daDi = [];
+  foreach ($st->fetchAll() as $a) {
+    $d = $a['work_date']; $vao = (int)$a['clock_in_at'];
+    /* Ca có giờ bắt đầu gần giờ vào nhất (mà giờ vào còn trước giờ kết thúc). */
+    $chon = null; $lech = PHP_INT_MAX;
+    foreach ($ca as $c) {
+      $bd = strtotime("$d {$c['start_time']}"); $kt = strtotime("$d {$c['end_time']}");
+      if ($kt <= $bd) $kt += 86400;
+      if ($vao >= $kt) continue;
+      if (abs($vao - $bd) < $lech) { $lech = abs($vao - $bd); $chon = $c + ['bd' => $bd]; }
+    }
+    $khoa = $d . '|' . ($chon ? $chon['id'] : 'x' . $vao);
+    if (!isset($daDi[$khoa])) {
+      $daDi[$khoa] = true;
+      $kq['buoi']++;
+      if ($chon) {
+        $phut = intdiv($vao - $chon['bd'], 60);
+        if ($phut >= 1) $kq['tre'][] = ['date' => $d, 'ca' => $chon['name'], 'phut' => $phut];
+      }
+    }
+    $lv = shLevelNgay($emp, $d);
+    $kq['gio_lv'][$lv] = ($kq['gio_lv'][$lv] ?? 0) + ((int)$a['clock_out_at'] - $vao) / 3600;
+  }
+
+  /* Ca đã xếp (ngày đã qua) mà không có lần chấm công nào khớp. */
+  $tenCa = []; foreach ($ca as $c) $tenCa[(int)$c['id']] = $c['name'];
+  $st = db()->prepare('SELECT DISTINCT work_date, shift_id FROM assignments
+                        WHERE employee_id = ? AND work_date BETWEEN ? AND ? AND work_date < ?
+                        ORDER BY work_date, shift_id');
+  $st->execute([$eid, $tu, $den, shToday()]);
+  foreach ($st->fetchAll() as $x)
+    if (!isset($daDi[$x['work_date'] . '|' . $x['shift_id']]))
+      $kq['vang'][] = ['date' => $x['work_date'], 'ca' => $tenCa[(int)$x['shift_id']] ?? 'ca'];
+  ksort($kq['gio_lv']);
+  return $kq;
+}
+
+/* Số buổi đã đi trong giai đoạn đào tạo (trước ngày chính thức). */
+function shBuoiDaoTao(array $emp): int {
+  $sd = (string)($emp['start_date'] ?? '');
+  if (!(int)($emp['training'] ?? 0) && ($emp['train_end'] ?? '') === '') return 0;
+  $sql = 'SELECT COUNT(*) FROM attendance WHERE employee_id = ?';
+  $ts  = [(int)$emp['id']];
+  if (!(int)($emp['training'] ?? 0) && $sd !== '') { $sql .= ' AND work_date < ?'; $ts[] = $sd; }
+  $st = db()->prepare($sql); $st->execute($ts);
+  return (int)$st->fetchColumn();
+}
+
+/* Nhân viên vừa có ngày chính thức (hoặc vừa đổi): từ tháng này trở đi, dòng
+   "Thâm niên" gõ tay đổi thành dòng tự tính, và có dòng Chuyên cần. Tháng cũ
+   đã trả thì giữ nguyên. */
+function shDungThuongTuDong(int $eid): void {
+  $pdo = db(); $thang = date('Y-m');
+  $pdo->prepare("UPDATE payroll_items SET source = 'tn', qty = 0, rate = 0, label = 'Thâm niên'
+                  WHERE employee_id = ? AND month >= ? AND label LIKE 'Thâm niên%' AND source = 'hours'")
+      ->execute([$eid, $thang]);
+  $st = $pdo->prepare("SELECT month, SUM(source = 'tn'), SUM(source = 'cc'), MAX(sort) FROM payroll_items
+                        WHERE employee_id = ? AND month >= ? GROUP BY month");
+  $st->execute([$eid, $thang]);
+  $ins = $pdo->prepare('INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
+                        VALUES (?,?,?,?,0,?,0,?,?)');
+  foreach ($st->fetchAll(PDO::FETCH_NUM) as [$m, $tn, $cc, $sort]) {
+    if (!(int)$tn) $ins->execute([$eid, $m, 'Thâm niên', 'tn', 0, (int)$sort + 1, time()]);
+    if (!(int)$cc) $ins->execute([$eid, $m, 'Chuyên cần', 'cc', -1, (int)$sort + 2, time()]);
+  }
+}
+
 /* Giờ công tháng đó, tách theo bộ phận. Trả về [department_id => số giây],
    trong đó khoá 0 là những ca chưa ghi bộ phận (dữ liệu cũ, hoặc người chỉ
    làm một bên nên lúc chấm không hỏi). */
-function shGioTheoBoPhan(int $eid, string $month): array {
+function shGioTheoBoPhan(int $eid, string $month, string $tuNgay = ''): array {
+  /* $tuNgay: chỉ tính ca từ ngày đó (bảng lương: bỏ giờ đào tạo trước ngày
+     chính thức). Bảng công không truyền → đủ mọi ca như cũ. */
   $st = db()->prepare('SELECT COALESCE(department_id, 0) AS bp,
                               COALESCE(SUM(clock_out_at - clock_in_at), 0) AS secs
                          FROM attendance
-                        WHERE employee_id = ? AND work_date LIKE ?
+                        WHERE employee_id = ? AND work_date LIKE ? AND work_date >= ?
                           AND clock_out_at IS NOT NULL
                         GROUP BY bp');
-  $st->execute([$eid, $month . '-%']);
+  $st->execute([$eid, $month . '-%', $tuNgay]);
   $ra = [];
   foreach ($st->fetchAll() as $r) $ra[(int)$r['bp']] = (int)$r['secs'];
   return $ra;
@@ -746,9 +914,9 @@ function shSoBuoi($week) {
   $st->execute([$week, $het]);
   foreach ($st->fetchAll(PDO::FETCH_NUM) as $r) $dk[(int)$r[0]][] = $r[1] . '|' . (int)$r[2];
   $ds = [];
-  foreach (db()->query("SELECT id, name, role FROM employees WHERE active = 1 AND role <> 'counter' ORDER BY name")->fetchAll() as $e) {
+  foreach (db()->query("SELECT id, name, role, training FROM employees WHERE active = 1 AND role <> 'counter' ORDER BY name")->fetchAll() as $e) {
     $id = (int)$e['id'];
-    $r = ['id' => $id, 'name' => $e['name'], 'week' => $tuan[$id] ?? 0, 'prev' => $truoc[$id] ?? 0,
+    $r = ['id' => $id, 'name' => $e['name'], 'dt' => (int)$e['training'], 'week' => $tuan[$id] ?? 0, 'prev' => $truoc[$id] ?? 0,
           'month' => $mth[$id] ?? 0, 'worked' => $lam[$id] ?? 0, 'free' => $ranh[$id] ?? 0,
           'dk' => $dk[$id] ?? []];
     /* Chủ không đứng ca thì khỏi hiện cho rối. */
@@ -766,7 +934,7 @@ function shScheduleData($week) {
 
   /* Ai rảnh ca nào, và nhận bên nào. department_id = 0 nghĩa là bên nào
      cũng được — người chỉ làm một bộ phận, hoặc đăng ký từ bản cũ. */
-  $st = db()->prepare('SELECT v.work_date, v.shift_id, v.department_id, e.id, e.name
+  $st = db()->prepare('SELECT v.work_date, v.shift_id, v.department_id, e.id, e.name, e.training
                          FROM availability v
                          JOIN employees e ON e.id = v.employee_id AND e.active = 1
                         WHERE v.work_date BETWEEN ? AND ?
@@ -775,10 +943,10 @@ function shScheduleData($week) {
   $ranh = [];
   foreach ($st->fetchAll() as $r)
     $ranh[$r['work_date'] . '|' . $r['shift_id']][] =
-      ['id' => (int)$r['id'], 'name' => $r['name'], 'bp' => (int)$r['department_id']];
+      ['id' => (int)$r['id'], 'name' => $r['name'], 'bp' => (int)$r['department_id'], 'dt' => (int)$r['training']];
 
   /* Ai đã được xếp */
-  $st = db()->prepare('SELECT a.*, e.name FROM assignments a
+  $st = db()->prepare('SELECT a.*, e.name, e.training FROM assignments a
                          JOIN employees e ON e.id = a.employee_id
                         WHERE a.work_date BETWEEN ? AND ?
                         ORDER BY e.name');
@@ -786,7 +954,7 @@ function shScheduleData($week) {
   $xep = [];
   foreach ($st->fetchAll() as $r)
     $xep[$r['work_date'] . '|' . $r['shift_id'] . '|' . $r['department_id']][] =
-      ['id' => (int)$r['employee_id'], 'name' => $r['name']];
+      ['id' => (int)$r['employee_id'], 'name' => $r['name'], 'dt' => (int)$r['training']];
 
   /* Nhân viên nào thuộc bộ phận nào. Ai chưa gán bộ phận nào thì coi như
      làm được hết — quán nhỏ, người ít, ai cũng đỡ được việc của nhau. */
@@ -819,7 +987,7 @@ function shScheduleData($week) {
              lẫn barber). Ở một ô cụ thể thì họ chỉ được hiện một lần. */
           if (isset($daCo[$ng['id']])) continue;
           $daCo[$ng['id']] = true;
-          $duocPhep[] = ['id' => $ng['id'], 'name' => $ng['name']];
+          $duocPhep[] = ['id' => $ng['id'], 'name' => $ng['name'], 'dt' => $ng['dt']];
         }
 
         $slots[] = [
@@ -829,6 +997,9 @@ function shScheduleData($week) {
           'min_staff'     => isset($can[$key]) ? $can[$key]
                            : (isset($can[$chung]) ? $can[$chung] : 1),
           'assigned'      => isset($xep[$key]) ? $xep[$key] : [],
+          /* Số người TÍNH vào chỗ: người đang đào tạo đi kèm, không thay
+             được người đứng ca. */
+          'filled'        => count(array_filter(isset($xep[$key]) ? $xep[$key] : [], function ($n) { return !$n['dt']; })),
           'available'     => $duocPhep,
         ];
       }

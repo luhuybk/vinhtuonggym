@@ -258,7 +258,7 @@ const App = {
           this.data.pay.status = (await API.call('payroll_status', {month: this.data.pay.month}).catch(() => ({}))).status || {};
           view.innerHTML = Views.payroll(this.data.pay, ds);
           this.wireMonth();
-          this.wirePayroll();
+          this.wirePayroll(); this.wireLevel();
           break;
         }
         case 'kiosk':
@@ -429,6 +429,9 @@ const App = {
     if (act === 'assign' || act === 'unassign') return this.doAssign(el, act === 'unassign');
     if (act === 'auto')      return this.doAuto();
     if (act === 'autoLai')   return this.doAuto(el);
+    if (act === 'empChinhThuc') return this.chinhThuc(el);
+    if (act === 'ccDoi')     return this.ccDoi(el);
+    if (act === 'levelSave') return this.levelSave(el);
     if (act === 'xoaTuan')   return this.xoaTuan(el);
     if (act === 'sbMo'){
       this.sbMo = this.sbMo || {};
@@ -859,6 +862,21 @@ const App = {
     const con = document.querySelector('[name="active"]');
     if (con) con.addEventListener('change', () =>
       con.closest('.pick').classList.toggle('on', con.checked));
+
+    /* Thẻ hợp đồng: đào tạo ↔ chính thức đổi phần hiện bên dưới; ô thâm
+       niên gõ tay chỉ còn ý nghĩa khi chính thức mà chưa khai ngày. */
+    const hd = document.querySelector('.hdnv');
+    if (hd){
+      const ve = () => {
+        const dt = hd.querySelector('[name="training"]:checked').value === '1';
+        hd.querySelectorAll('.ptgat label').forEach(l => l.classList.toggle('on', l.querySelector('input').checked));
+        hd.querySelector('.hddt').hidden = !dt;
+        hd.querySelector('.hdct').hidden = dt;
+        const tay = document.getElementById('tnTay');
+        if (tay) tay.hidden = dt || !!hd.querySelector('[name="start_date"]').value;
+      };
+      hd.querySelectorAll('[name="training"], [name="start_date"]').forEach(i => i.addEventListener('change', ve));
+    }
   },
 
   /* Máy quầy vào lại bằng mã 6 số chủ / quản lý tạo trên điện thoại. */
@@ -939,6 +957,53 @@ const App = {
     }catch(err){ el.disabled = false; toast(err.message, 'bad'); }
   },
 
+  /* Chuyên cần: tự động → đạt → không đạt → tự động. */
+  async ccDoi(el){
+    const ke = {auto: 1, yes: 0, no: -1}[el.dataset.mode];
+    el.disabled = true;
+    try{ await API.call('payroll_save', {id: Number(el.dataset.id), qty: ke}); await this.render(); }
+    catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+  },
+
+  async levelSave(el){
+    const levels = [...document.querySelectorAll('.lvbang tr[data-lv]')].map(tr => ({
+      m: doiSo(tr.querySelector('[data-k="m"]').value), tn: doiSo(tr.querySelector('[data-k="tn"]').value),
+      cc: doiSo(tr.querySelector('[data-k="cc"]').value)}));
+    el.disabled = true;
+    try{
+      await API.call('luong_level_save', {levels, cc_buoi: Number(document.getElementById('ccBuoi').value),
+        cc_tre: Number(document.getElementById('ccTre').value), cc_phut: Number(document.getElementById('ccPhut').value)});
+      toast('Đã lưu bảng Level', 'ok');
+      await this.render();
+    }catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+  },
+
+  /* Mở mục ⚙ Bảng Level lần đầu thì mới tải. */
+  wireLevel(){
+    const box = document.getElementById('levelBox');
+    if (!box) return;
+    box.addEventListener('toggle', async () => {
+      if (!box.open || box.dataset.nap) return;
+      box.dataset.nap = '1';
+      try{
+        const r = await API.call('luong_level_get', {});
+        document.getElementById('levelForm').innerHTML = Views.levelForm(r.levels, r.cc);
+      }catch(e){ toast(e.message, 'bad'); }
+    });
+  },
+
+  async chinhThuc(el){
+    if (!this.hoiLai(el, 'Chuyển chính thức từ hôm nay? Bấm lần nữa', el.textContent)) return;
+    el.disabled = true;
+    try{
+      const r = await API.call('employee_official', {id: Number(el.dataset.id)});
+      toast(`Đã chuyển chính thức từ ${r.date.split('-').reverse().join('/')} — giờ công từ hôm nay tính thù lao, Level 0`, 'ok');
+      this.data.emps = null;
+      this.editing = null;
+      this.go('staff');
+    }catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+  },
+
   async saveEmp(form){
     const f = new FormData(form);
     /* Cắt khoảng trắng hai đầu ngay từ đây. Máy chủ cũng cắt, nhưng cắt ở
@@ -958,6 +1023,9 @@ const App = {
         rate:  Number(String(f.get('rate') || '0').replace(',', '.').replace(/[^\d.]/g,'')) || 0,
         /* Thâm niên gõ theo đồng ("2.000", "2k", "2" = 2.000đ), lưu theo nghìn như hệ số. */
         seniority: doiTien(f.get('seniority')) / 1000,
+        training: f.get('training') === '1' ? 1 : 0,
+        start_date: f.get('training') === '1' ? '' : String(f.get('start_date') || ''),
+        level_hold: Number(f.get('level_hold') ?? -1),
         password: pin || undefined,
         active: id ? (f.get('active') ? 1 : 0) : 1,
         departments: [...form.querySelectorAll('[name="dept"]:checked')].map(i => Number(i.value))
@@ -1121,7 +1189,8 @@ const App = {
            hệ số thì lệch tiền so với máy chủ. */
         const qty  = oGiaTri ? doiSo(oGiaTri.value)
                              : Number(tr.querySelector('.tugio').dataset.v || 0);
-        const rate = doiSo(tr.querySelector('[data-f="rate"]').value);
+        const oHs  = tr.querySelector('[data-f="rate"]');
+        const rate = oHs ? doiSo(oHs.value) : Number((tr.querySelector('.hsco') || {dataset: {}}).dataset.v || 0);
         const tien = Math.round(qty * rate * 10) / 10;
         tong += tien;
         tr.querySelector('[data-tien]').textContent = tien ? tienLuong(tien) : '';

@@ -27,6 +27,18 @@ const thoiGianLam = ts => {
 };
 const tienLuong = n => Math.round((n || 0) * 1000).toLocaleString('vi-VN') + 'đ';
 
+/* Số người TÍNH vào một ô lịch — người đang đào tạo (🎓) đi kèm, không
+   thay được người đứng ca. Máy chủ cũ chưa có filled thì đếm hết. */
+const soNguoi = s => (s.filled != null ? s.filled : s.assigned.length);
+const ngayDMY = d => d ? d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4) : '';
+/* "1 năm 3 tháng" từ số tháng tròn. */
+const soThangChu = m => {
+  if (m == null || m < 0) return '';
+  if (m < 1) return 'chưa tới 1 tháng';
+  const y = Math.floor(m / 12); m %= 12;
+  return [y ? y + ' năm' : '', m ? m + ' tháng' : ''].filter(Boolean).join(' ');
+};
+
 /* "7.5" giờ đọc khó hơn "7g30" khi nói chuyện lương. */
 const gio = h => {
   const m = Math.round((h || 0) * 60);
@@ -559,8 +571,12 @@ staff(rows, depts){
     <button class="item" style="width:100%;text-align:left" data-act="editEmp" data-id="${r.id}">
       <div class="grow">
         <b>${esc(r.name)}</b>${r.role !== 'staff' ? ` <span class="badge">${esc({manager: 'Quản lý', owner: 'Chủ', counter: '🖥 Máy quầy'}[r.role] || r.role)}</span>` : ''}
+        ${r.training ? ` <span class="badge dt">🎓 Đào tạo · ${r.buoi_dao_tao} buổi</span>`
+          : r.level >= 0 ? ` <span class="badge on">Level ${r.level}</span>` : ''}
         <div class="dim">${esc(r.phone)}
-          ${r.rate ? ' · hệ số ' + r.rate : ''}${r.seniority ? ' · thâm niên +' + tienLuong(r.seniority) + '/giờ' : ''}
+          ${r.rate ? ' · hệ số ' + r.rate : ''}${r.level >= 0
+            ? ` · chính thức ${soThangChu(r.months)}${r.level_tn ? ' · thâm niên +' + tienLuong(r.level_tn) + '/giờ' : ''}`
+            : (r.seniority ? ' · thâm niên +' + tienLuong(r.seniority) + '/giờ' : '')}
           ${r.devices ? ` · <span class="${r.role === 'counter' && r.devices > 1 ? 'mayla' : ''}">📱 ${r.devices} thiết bị</span>` : ''}</div>
         <div class="slots" style="margin-top:5px">
           ${r.departments.length
@@ -592,6 +608,44 @@ mayDs(rows, quay){
       ${r.me ? '' : `<button class="btn ghost nho" data-act="mayDa" data-sid="${r.sid}" style="color:var(--bad)">Đăng xuất</button>`}
     </div>`).join('')}</div>
     ${rows.filter(r => !r.me).length > 1 ? '<button class="btn ghost nho" data-act="mayDa" data-sid="all" style="margin-top:8px;color:var(--bad)">Đăng xuất hết các thiết bị này</button>' : ''}`;
+},
+
+/* Thẻ hợp đồng trong form Nhân viên: đang đào tạo hay chính thức, ngày bắt
+   đầu chính thức (mốc Level), giữ Level khi đánh giá chưa đạt. */
+hopDongNv(e){
+  const moi = !e.id;
+  const dt  = moi ? true : !!e.training;          // người mới mặc định vào đào tạo
+  return `<div class="card hdnv">
+    <h3 style="margin:0 0 8px">Hợp đồng · Level</h3>
+    <div class="ptgat" style="margin-bottom:10px">
+      <label class="${dt ? 'on' : ''}"><input type="radio" name="training" value="1" ${dt ? 'checked' : ''} hidden>🎓 Đang đào tạo</label>
+      <label class="${dt ? '' : 'on'}"><input type="radio" name="training" value="0" ${dt ? '' : 'checked'} hidden>✅ Chính thức</label>
+    </div>
+    <div class="hddt"${dt ? '' : ' hidden'}>
+      <p class="dim" style="margin:0 0 8px">Đang học quy trình (HĐ Điều 3: 3–6 buổi): vẫn chấm công, đăng ký ca như thường;
+        máy xếp ca <b>không</b> xếp người này lấp chỗ (đi kèm người chính thức), giờ công <b>không tính thù lao</b>.
+        ${e.id ? `Đã đi <b>${e.buoi_dao_tao || 0}</b> buổi.` : ''}</p>
+      ${e.id && e.training ? `<button type="button" class="btn pri" data-act="empChinhThuc" data-id="${e.id}">✅ Chuyển chính thức từ hôm nay</button>
+        <p class="dim" style="margin:6px 0 0">Muốn lấy ngày khác thì chọn ✅ Chính thức ở trên rồi điền ngày.</p>` : ''}
+    </div>
+    <div class="hdct"${dt ? ' hidden' : ''}>
+      <div class="field" style="margin-bottom:8px">
+        <label>Ngày bắt đầu nhận khoán chính thức</label>
+        <input name="start_date" type="date" value="${esc(e.start_date || '')}">
+      </div>
+      ${e.start_date ? `<p class="dim" style="margin:0 0 8px">Đã làm <b>${soThangChu(e.months)}</b> → <b>Level ${e.level}</b>
+          · thâm niên +${tienLuong(e.level_tn)}/giờ · chuyên cần ${tienLuong(e.level_cc)}/tháng${
+          e.level_next ? ` · lên Level kế ngày <b>${ngayDMY(e.level_next)}</b>` : ' · đã Level cao nhất'}${
+          e.level_hold >= 0 ? ' <span class="badge warn">đang giữ Level</span>' : ''}</p>` : ''}
+      <div class="field" style="margin-bottom:0">
+        <label>Xét Level</label>
+        <select name="level_hold">
+          <option value="-1"${e.level_hold == null || e.level_hold < 0 ? ' selected' : ''}>Tự động theo thời gian làm (đánh giá đạt)</option>
+          ${[0, 1, 2].map(i => `<option value="${i}"${e.level_hold === i ? ' selected' : ''}>Giữ ở Level ${i} (đánh giá chưa đạt)</option>`).join('')}
+        </select>
+      </div>
+    </div>
+  </div>`;
 },
 
 /* Màn hình sửa một người. Cũng dùng luôn cho "thêm mới" — cùng những ô đó,
@@ -634,13 +688,15 @@ staffEdit(e, depts){
         <label>Hệ số — tiền một giờ công (nghìn đồng)</label>
         <input name="rate" type="text" inputmode="decimal" value="${e.rate || ''}" placeholder="0">
       </div>
-      <div class="field">
-        <label>Thâm niên — cộng thêm mỗi giờ công (đồng)</label>
+      ${Views.hopDongNv(e)}
+
+      <div class="field"${e.start_date || e.training || moi ? ' hidden' : ''} id="tnTay">
+        <label>Thâm niên gõ tay — cộng thêm mỗi giờ công (đồng)</label>
         <input name="seniority" type="text" inputmode="numeric" value="${e.seniority ? Math.round(e.seniority * 1000).toLocaleString('vi-VN') : ''}"
                placeholder="ví dụ 2.000" autocomplete="off">
-        <p class="dim" style="margin:6px 0 0">Mỗi người một mức, nâng dần theo thời gian làm. Bảng lương tự có dòng
-          <b>Thâm niên</b> = tổng giờ công × mức này (đổi mức thì tính từ tháng này, tháng cũ giữ nguyên).${e.created_at
-          ? `<br>Vào làm từ <b>${new Date(e.created_at * 1000).toLocaleDateString('vi-VN')}</b> · ${thoiGianLam(e.created_at)}.` : ''}</p>
+        <p class="dim" style="margin:6px 0 0">Chỉ dùng cho người <b>chưa khai ngày bắt đầu chính thức</b>. Khai ngày ở trên thì
+          thâm niên + chuyên cần tự tính theo Level, ô này bỏ qua.${e.created_at
+          ? `<br>Tài khoản tạo ngày <b>${new Date(e.created_at * 1000).toLocaleDateString('vi-VN')}</b> · ${thoiGianLam(e.created_at)}.` : ''}</p>
       </div>
 
       <div class="card">
@@ -726,6 +782,39 @@ doiMatKhau(){
 
 /* Mỗi khoản một dòng, cộng lại ra lương tháng. Bấm vào ô nào sửa ô đó,
    và "+ Thêm dòng" y như chèn dòng trong Excel. */
+/* Dòng hợp đồng ở đầu bảng lương: đào tạo / Level / nhắc thưởng. */
+hdLuong(hd){
+  if (!hd) return '';
+  if (hd.training) return `<div class="hdluong"><span class="badge dt">🎓 Đang đào tạo · ${hd.buoi_dao_tao} buổi</span>
+    <span class="dim">giờ công chưa tính thù lao (HĐ Điều 3). Chuyển chính thức ở màn Nhân viên.</span></div>`;
+  return `<div class="hdluong"><span class="badge on">Level ${hd.level}</span>
+    <span class="dim">chính thức từ ${ngayDMY(hd.start_date)}${hd.next ? ' · lên Level kế ' + ngayDMY(hd.next) : ''}${
+      hd.hold >= 0 ? ' · đang giữ Level' : ''}${hd.buoi_dao_tao ? ` · ${hd.buoi_dao_tao} buổi đào tạo trước đó không tính thù lao` : ''}</span>
+    ${hd.thuong_dt ? `<div class="hdnhac">🎁 Ngày ${ngayDMY(hd.thuong_dt)} đủ 3 tháng chính thức → <b>Thưởng hoàn thành đào tạo 300.000đ</b>
+      (PL01 mục 5) nếu vẫn đang làm. Bấm “+ Thêm dòng” để thêm.</div>` : ''}</div>`;
+},
+
+levelForm(lv, cc){
+  return `<p class="dim" style="margin:8px 0">Level tính theo số tháng làm <b>chính thức</b> (từ ngày khai ở màn Nhân viên).
+      Tiền gõ theo nghìn đồng (2 = 2.000đ/giờ, 150 = 150.000đ).</p>
+    <div class="tblwrap"><table class="luong lvbang">
+      <thead><tr><th>Level</th><th class="num">Từ tháng thứ</th><th class="num">Thâm niên (k/giờ)</th><th class="num">Chuyên cần (k/tháng)</th></tr></thead>
+      <tbody>${lv.map((r, i) => `<tr data-lv="${i}"><td><b>Level ${i}</b></td>
+        <td class="num"><input class="o num" data-k="m" inputmode="numeric" value="${r.m}" ${i === 0 ? 'readonly' : ''}></td>
+        <td class="num"><input class="o num" data-k="tn" inputmode="decimal" value="${r.tn}"></td>
+        <td class="num"><input class="o num" data-k="cc" inputmode="decimal" value="${r.cc}"></td></tr>`).join('')}</tbody>
+    </table></div>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;align-items:flex-end">
+      <div class="field" style="margin:0"><label>Chuyên cần: tối thiểu buổi/tháng</label><input id="ccBuoi" type="number" min="0" value="${cc.buoi}" style="width:90px"></div>
+      <div class="field" style="margin:0"><label>Trễ tối đa (lần)</label><input id="ccTre" type="number" min="0" value="${cc.tre}" style="width:90px"></div>
+      <div class="field" style="margin:0"><label>Mỗi lần trễ tối đa (phút)</label><input id="ccPhut" type="number" min="0" value="${cc.phut}" style="width:90px"></div>
+      <button class="btn pri nho" data-act="levelSave">Lưu</button>
+    </div>
+    <p class="dim" style="margin:8px 0 0">Chuyên cần tự xét: đủ số buổi, <b>không vắng ca đã xếp</b>, trễ không quá số lần / số phút trên
+      (giờ vào so với giờ bắt đầu ca). Nghỉ đột xuất, trực hộ lỗi… máy không biết — bấm vào ô ✓/✗ ở dòng Chuyên cần để chọn tay.
+      Thâm niên = giờ công chính thức × mức của Level vào đúng ngày làm.</p>`;
+},
+
 payroll(d, dsNhanVien){
   const so = n => n.toLocaleString('vi-VN', {maximumFractionDigits: 1});
 
@@ -734,6 +823,24 @@ payroll(d, dsNhanVien){
      màn hình chính", nên bấm vào ô không có gì xảy ra và không báo lỗi. */
   const hang = d.rows.map(r => {
     const tuGio = r.source === 'hours';
+    /* Thâm niên / chuyên cần: tự tính theo Level, không gõ — chỉ có ghi chú
+       (và nút đổi đạt/không đạt của chuyên cần). Thâm niên tháng có mốc lên
+       Level hiện thành 2 dòng cùng một id; nút xoá + ghi chú chỉ ở dòng đầu. */
+    if (r.source === 'tn' || r.source === 'cc') {
+      const dau = !r.part;
+      const ccNut = r.source === 'cc' ? `<button class="ccnut ${r.qty ? 'dat' : 'rot'}" data-act="ccDoi" data-id="${r.id}" data-mode="${r.cc}"
+          title="Bấm để đổi: tự động → đạt → không đạt">${r.qty ? '✓ đạt' : '✗ không đạt'}${r.cc === 'auto' ? '' : ' ·tay'}</button>` : '';
+      return `<tr data-id="${r.id}" class="tudong">
+        <td class="khoancol"><b>${esc(r.label)}</b> <span class="bptag">tự tính</span>
+          ${r.auto_note ? `<div class="dim tdghi">${esc(r.auto_note)}</div>` : ''}</td>
+        <td class="num">${r.source === 'cc' ? ccNut + `<span class="tugio" data-v="${r.qty}" hidden></span>`
+          : `<span class="tugio" data-v="${r.qty_exact}" title="giờ công chính thức tính ở Level này">${so(r.qty)}</span>`}</td>
+        <td class="num"><span class="hsco" data-v="${r.rate}">${r.rate ? so(r.rate) : '0'}</span></td>
+        <td class="num tien" data-tien>${r.amount ? tienLuong(r.amount) : ''}</td>
+        <td>${dau ? `<input class="o" data-f="note" value="${esc(r.note || '')}" placeholder="—">` : ''}</td>
+        <td>${dau ? `<button class="xoa" data-act="payDel" data-id="${r.id}" data-label="${esc(r.label)}" title="Xoá dòng">×</button>` : ''}</td>
+      </tr>`;
+    }
     return `<tr data-id="${r.id}">
       <td class="khoancol">
         <input class="o oten" data-f="label" value="${esc(r.label)}"
@@ -781,7 +888,8 @@ payroll(d, dsNhanVien){
       <div class="grow"><b>${esc(d.employee.name)}</b>
         ${d.split ? `<div class="dim">Bảng lương <b>${esc(d.department)}</b>${
             d.tab_hours !== null ? ` · ${so(d.tab_hours)} giờ bên này` : ''}</div>`
-          : `<div class="dim">Giờ công tháng này: <b>${so(d.hours)}</b> giờ</div>`}</div>
+          : `<div class="dim">Giờ công tháng này: <b>${so(d.hours)}</b> giờ${d.hd && d.hd.buoi_dao_tao && !d.hd.training ? ' (tính từ ngày chính thức)' : ''}</div>`}
+        ${Views.hdLuong(d.hd)}</div>
       <button class="btn ghost nho" data-act="sharePay" title="Tải / chia sẻ ảnh bảng lương">🖼 Ảnh</button>
     </div>
 
@@ -837,6 +945,9 @@ payroll(d, dsNhanVien){
       Còn ${so(d.unassigned_hours)} giờ chưa ghi bộ phận${d.split ? ' — nằm ở bảng riêng của nó' : ''}.
       Muốn dồn vào đúng bên thì vào Bảng công của người này, bấm ✎ ở dòng ngày
       để điền bộ phận cho những ca đó.</p>` : ''}
+
+    <details class="hd" id="levelBox" style="margin-top:12px"><summary>⚙ Bảng Level · thâm niên · chuyên cần (theo hợp đồng)</summary>
+      <div id="levelForm"><span class="dim">Đang tải…</span></div></details>
 
     <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">
       <button class="btn ghost" data-act="payPublishAll">Gửi cả nhóm tháng ${Number(d.month.slice(5))}</button>
@@ -997,13 +1108,13 @@ scheduleGrid(d, ngayXem){
         const slot = d.slots.find(x => x.date === n.date
                                     && x.shift_id === s.id
                                     && x.department_id === p.id) || {assigned:[], min_staff:1, available:[]};
-        const du    = slot.assigned.length >= slot.min_staff;
+        const du    = soNguoi(slot) >= slot.min_staff;
         const ketNguoi = !du && slot.available.length === 0;
 
         return `<td class="${du ? '' : (ketNguoi ? 'ket' : 'thieu')}${n.date===ngayXem?' xem':''}">
           <button class="o" data-act="day" data-date="${n.date}">
             ${slot.assigned.length
-              ? slot.assigned.map(a => `<span>${esc(a.name)}</span>`).join('')
+              ? slot.assigned.map(a => `<span${a.dt ? ' class="dt"' : ''}>${a.dt ? '🎓' : ''}${esc(a.name)}</span>`).join('')
               : `<i>${ketNguoi ? 'kẹt' : '—'}</i>`}
           </button></td>`;
       }).join('');
@@ -1058,8 +1169,8 @@ soBuoi(c, d){
     <div class="tblwrap"><table class="sobuoitbl">
       <thead><tr><th>Nhân viên <span class="dim">(bấm để xem buổi đăng ký)</span></th><th>Tuần này</th><th>Tuần trước</th><th>Tháng ${thang}</th><th>Chấm công T${thang}</th></tr></thead>
       <tbody>${c.rows.map(r => `<tr class="sbdong" data-act="sbMo" data-id="${r.id}">
-        <td><span class="sbmui">${mo[r.id] ? '▾' : '▸'}</span> <b>${esc(r.name)}</b>${r.free ? ` <span class="dim">· rảnh ${r.free}</span>` : ' <span class="dim">· chưa đăng ký</span>'}</td>
-        <td><span class="badge ${mau(r.week)}">${r.week}</span></td>
+        <td><span class="sbmui">${mo[r.id] ? '▾' : '▸'}</span> <b>${esc(r.name)}</b>${r.dt ? ' <span class="badge dt">🎓 đào tạo</span>' : ''}${r.free ? ` <span class="dim">· rảnh ${r.free}</span>` : ' <span class="dim">· chưa đăng ký</span>'}</td>
+        <td><span class="badge ${r.dt ? '' : mau(r.week)}">${r.week}</span></td>
         <td>${r.prev}</td>
         <td><b>${r.month}</b> buổi</td>
         <td>${r.worked}</td></tr>${chiTiet(r)}`).join('')}</tbody>
@@ -1082,12 +1193,12 @@ schedule(d, ngayXem){
 
   /* Đếm chỗ thủng của cả tuần, hiện ngay trên đầu: đây là câu hỏi duy nhất
      quản lý cần trả lời khi mở màn hình này. */
-  const thieu = d.slots.filter(s => s.assigned.length < s.min_staff);
+  const thieu = d.slots.filter(s => soNguoi(s) < s.min_staff);
   const ketNguoi = thieu.filter(s => s.available.length === 0);
   const coCa = d.slots.some(s => s.assigned.length);
 
   const chip = d.days.map(n => {
-    const t = d.slots.filter(s => s.date === n.date && s.assigned.length < s.min_staff).length;
+    const t = d.slots.filter(s => s.date === n.date && soNguoi(s) < s.min_staff).length;
     return `<button class="chip${n.date===ngayXem?' on':''}${t?' thieu':''}"
              data-act="day" data-date="${n.date}">
        ${esc(n.label.replace('Thứ ','T').replace('Chủ nhật','CN'))}
@@ -1105,11 +1216,11 @@ schedule(d, ngayXem){
   })).filter(g => g.slots.length);
 
   const oMotCa = s => {
-    const du = s.assigned.length >= s.min_staff;
+    const du = soNguoi(s) >= s.min_staff;
     const ten = s.assigned.map(a =>
       `<button class="who" data-act="unassign" data-date="${s.date}"
         data-s="${s.shift_id}" data-p="${s.department_id}" data-e="${a.id}"
-        >${esc(a.name)} <em>×</em></button>`).join('');
+        >${a.dt ? '🎓 ' : ''}${esc(a.name)} <em>×</em></button>`).join('');
 
     const conRanh = s.available.filter(a => !s.assigned.some(x => x.id === a.id));
 
@@ -1117,20 +1228,20 @@ schedule(d, ngayXem){
       <div class="row" style="margin-bottom:8px">
         <div class="grow"><b>Ca ${esc(tenCa[s.shift_id]).toLowerCase()}</b></div>
         <span class="badge ${du ? 'on' : (s.available.length ? 'warn' : 'bad')}">
-          ${s.assigned.length}/${s.min_staff}</span>
+          ${soNguoi(s)}/${s.min_staff}${s.assigned.length > soNguoi(s) ? ' +🎓' : ''}</span>
       </div>
       <div class="slots">${ten || '<span class="dim">chưa ai</span>'}</div>
       ${conRanh.length ? `<div class="slots" style="margin-top:8px">
         ${conRanh.map(a => `<button class="slot add" data-act="assign"
            data-date="${s.date}" data-s="${s.shift_id}" data-p="${s.department_id}"
-           data-e="${a.id}">+ ${esc(a.name)}</button>`).join('')}
+           data-e="${a.id}">+ ${a.dt ? '🎓 ' : ''}${esc(a.name)}</button>`).join('')}
       </div>` : (du ? '' : `<div class="dim" style="margin-top:8px;color:var(--bad)">
         Không ai đăng ký rảnh ca này.</div>`)}
     </div>`;
   };
 
   const oCuaNgay = theoBp.map(g => {
-    const thieuBp = g.slots.filter(s => s.assigned.length < s.min_staff).length;
+    const thieuBp = g.slots.filter(s => soNguoi(s) < s.min_staff).length;
     return `<div class="card grp bpngay">
       <div class="row grphead">
         <span class="dot" style="background:${esc(g.bp.color || 'var(--tx3)')}"></span>

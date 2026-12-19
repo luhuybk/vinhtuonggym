@@ -927,15 +927,18 @@ case 'assign_auto': {
   };
   $o = [];      /* khoá ô → slot */
   $nv = [];     /* id → true: những người có thể xếp */
-  $thieu = array_filter($luoi['slots'], function ($s) { return $s['min_staff'] > count($s['assigned']); });
+  $thieu = array_filter($luoi['slots'], function ($s) { return $s['min_staff'] > $s['filled']; });
   /* Ô ít người rảnh nối trước: đường tăng ưu tiên lấp chỗ khó trước. */
   usort($thieu, function ($a, $b) { return count($a['available']) <=> count($b['available']); });
   foreach ($thieu as $s) {
     $k = 's:' . $s['date'] . '|' . $s['shift_id'] . '|' . $s['department_id'];
     $o[$k] = $s;
-    $noi($k, 'T', $s['min_staff'] - count($s['assigned']));
+    $noi($k, 'T', $s['min_staff'] - $s['filled']);
     foreach ($s['available'] as $ng) {
       $e = $ng['id'];
+      /* Người đang đào tạo không đứng ca một mình (HĐ Điều 3) — máy không
+         xếp họ lấp chỗ; quản lý tự thêm họ đi kèm người chính thức. */
+      if (!empty($ng['dt'])) continue;
       if (isset($banRoi[$e . '|' . $s['date'] . '|' . $s['shift_id']])) continue;
       $x = 'x:' . $e . '|' . $s['date'] . '|' . $s['shift_id'];
       if (!isset($G['e:' . $e][$x])) $noi('e:' . $e, $x, 1);
@@ -995,7 +998,7 @@ case 'assign_auto': {
 
   $khongDu = [];
   foreach ($o as $k => $s) {
-    $con = $s['min_staff'] - count($s['assigned']) - ($daLap[$k] ?? 0);
+    $con = $s['min_staff'] - $s['filled'] - ($daLap[$k] ?? 0);
     if ($con > 0) $khongDu[] = ['date' => $s['date'], 'shift_id' => $s['shift_id'],
                                 'department_id' => $s['department_id'], 'thieu' => $con,
                                 'ly_do' => count($s['available']) ? 'du_buoi' : 'khong_ranh'];
@@ -1005,7 +1008,7 @@ case 'assign_auto': {
   $chuaDu = [];
   if ($toiThieu)
     foreach ($luoi['counts']['rows'] as $r)
-      if ($r['free'] > 0 && ($soCa[$r['id']] ?? 0) < $toiThieu)
+      if (!$r['dt'] && $r['free'] > 0 && ($soCa[$r['id']] ?? 0) < $toiThieu)
         $chuaDu[] = ['name' => $r['name'], 'week' => $soCa[$r['id']] ?? 0, 'free' => $r['free']];
 
   shAudit((int)$u['id'], 'assign_auto', ($xoa ? "xoá $xoa, " : '') . "thêm $them, còn thiếu " . count($khongDu));
@@ -1479,7 +1482,7 @@ case 'payroll_copy': {
   $now = time();
   foreach ($nguon as $r) {
     $ins->execute([$eid, $month, $r['label'], $r['source'], (int)$r['department_id'],
-                   0,                       // giá trị luôn về 0, xem giải thích ở trên
+                   $r['source'] === 'cc' ? -1 : 0,  // giá trị luôn về 0 (chuyên cần về tự động)
                    (float)$r['rate'], (string)$r['note'], (int)$r['sort'], $now]);
   }
 
@@ -1552,10 +1555,14 @@ case 'payroll_save': {
 
   /* Dòng lấy giá trị từ giờ công thì không cho sửa giá trị — sửa cũng vô
      ích, lần mở sau nó lại tính lại từ chấm công. */
-  $qty  = ($cu['source'] === 'hours')
+  $qty  = in_array($cu['source'], ['hours', 'tn'], true)
         ? (float)$cu['qty']
         : (inp('qty') !== null ? (float)inp('qty') : (float)$cu['qty']);
-  $rate = inp('rate') !== null ? (float)inp('rate') : (float)$cu['rate'];
+  /* Chuyên cần: giá trị chỉ là -1 (tự động) / 1 (đạt) / 0 (không đạt). */
+  if ($cu['source'] === 'cc') $qty = $qty < 0 ? -1.0 : ($qty > 0 ? 1.0 : 0.0);
+  /* Thâm niên / chuyên cần lấy mức theo Level — không gõ tay. */
+  $rate = in_array($cu['source'], ['tn', 'cc'], true) ? 0.0
+        : (inp('rate') !== null ? (float)inp('rate') : (float)$cu['rate']);
   $note = inp('note') !== null
         ? mb_substr(trim((string)inp('note')), 0, 200) : (string)$cu['note'];
 
@@ -1588,8 +1595,10 @@ case 'shifts': {
 
 case 'employees': {
   shRequireManager();
-  $rows = db()->query('SELECT id, name, phone, role, rate, seniority, active, created_at FROM employees
+  $rows = db()->query('SELECT id, name, phone, role, rate, seniority, active, created_at,
+                              training, start_date, train_end, level_hold FROM employees
                         WHERE deleted = 0 ORDER BY active DESC, name')->fetchAll();
+  $bac = shBacLuong(); $homNay = shToday();
 
   /* Bộ phận của từng người, lấy một lượt rồi ghép — hỏi riêng cho mỗi
      người thì mười lăm người là mười lăm lượt hỏi cơ sở dữ liệu. */
@@ -1608,6 +1617,17 @@ case 'employees': {
     $r['rate']   = (float)$r['rate'];
     $r['seniority']  = (float)$r['seniority'];
     $r['created_at'] = (int)$r['created_at'];
+    $r['training']   = (int)$r['training'];
+    $r['level_hold'] = (int)$r['level_hold'];
+    /* Level hôm nay + mức tiền + ngày lên Level kế, để màn Nhân viên khỏi
+       phải tự tính lại bảng Level. */
+    $lv = shLevelNgay($r, $homNay);
+    $r['level']      = $lv;
+    $r['level_tn']   = $lv >= 0 && isset($bac[$lv]) ? $bac[$lv]['tn'] : 0;
+    $r['level_cc']   = $lv >= 0 && isset($bac[$lv]) ? $bac[$lv]['cc'] : 0;
+    $r['level_next'] = shNgayLenLevel($r, $homNay);
+    $r['months']     = shSoThangTron($r['start_date'], $homNay);
+    $r['buoi_dao_tao'] = shBuoiDaoTao($r);
     $r['departments'] = $theoNguoi[$r['id']] ?? [];
   }
   unset($r);
@@ -1686,6 +1706,48 @@ case 'my_payslip': {
   out(['ok' => true, 'at' => (int)$r['published_at'], 'month' => (string)inp('month', '')] + json_decode($r['data'], true));
 }
 
+/* Chuyển nhân viên đào tạo sang chính thức: ngày chính thức = mốc tính
+   Level; từ ngày đó giờ công mới tính thù lao. */
+case 'employee_official': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $ngay = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)inp('date', '')) ? (string)inp('date') : shToday();
+  $st = db()->prepare('SELECT id, name, training FROM employees WHERE id = ? AND deleted = 0');
+  $st->execute([$id]);
+  $e = $st->fetch();
+  if (!$e) out(['ok' => false, 'error' => 'Không còn nhân viên này.'], 404);
+  db()->prepare("UPDATE employees SET training = 0, start_date = ?, train_end = ? WHERE id = ?")
+      ->execute([$ngay, $ngay, $id]);
+  shDungThuongTuDong($id);
+  shAudit((int)$u['id'], 'employee_official', $e['name'] . ' từ ' . $ngay);
+  out(['ok' => true, 'date' => $ngay]);
+}
+
+/* Bảng Level (thâm niên + chuyên cần) và điều kiện chuyên cần. */
+case 'luong_level_save': {
+  $u = shRequireManager();
+  $ds = inp('levels');
+  if (!is_array($ds) || !$ds || count($ds) > 8) out(['ok' => false, 'error' => 'Bảng Level không hợp lệ.'], 400);
+  $ra = [];
+  foreach ($ds as $r) {
+    if (!is_array($r)) continue;
+    $ra[] = ['m' => max(0, min(120, (int)($r['m'] ?? 0))), 'tn' => max(0, (float)($r['tn'] ?? 0)), 'cc' => max(0, (float)($r['cc'] ?? 0))];
+  }
+  usort($ra, function ($a, $b) { return $a['m'] <=> $b['m']; });
+  if (!$ra || $ra[0]['m'] !== 0) out(['ok' => false, 'error' => 'Level 0 phải bắt đầu từ tháng 0.'], 400);
+  shSetSetting('luong_level', json_encode($ra));
+  if (inp('cc_buoi') !== null) shSetSetting('cc_min_buoi', (string)max(0, min(62, (int)inp('cc_buoi'))));
+  if (inp('cc_tre')  !== null) shSetSetting('cc_max_tre',  (string)max(0, min(31, (int)inp('cc_tre'))));
+  if (inp('cc_phut') !== null) shSetSetting('cc_max_phut', (string)max(0, min(240, (int)inp('cc_phut'))));
+  shAudit((int)$u['id'], 'luong_level_save', json_encode($ra));
+  out(['ok' => true]);
+}
+
+case 'luong_level_get': {
+  shRequireManager();
+  out(['ok' => true, 'levels' => shBacLuong(), 'cc' => shDieuKienCC()]);
+}
+
 case 'employee_save': {
   $u    = shRequireManager();
   $id   = inp('id') !== null ? (int)inp('id') : 0;
@@ -1743,6 +1805,7 @@ case 'employee_save': {
         db()->prepare('UPDATE employees SET rate = ? WHERE id = ?')
             ->execute([max(0.0, (float)inp('rate')), $id]);
       if (inp('seniority') !== null) shDatThamNien($id, max(0.0, (float)inp('seniority')));
+      shLuuHopDong($id, (int)$u['id']);
       if ($pin !== '')
         db()->prepare('UPDATE employees SET pin_hash = ? WHERE id = ?')->execute([shMakePin($pin), $id]);
     } else {
@@ -1752,6 +1815,7 @@ case 'employee_save': {
           ->execute([$name, $phone, shMakePin($pin), $role, time(),
                      max(0.0, (float)inp('rate', 0)), max(0.0, (float)inp('seniority', 0))]);
       $id = (int)db()->lastInsertId();
+      shLuuHopDong($id, (int)$u['id']);
     }
   } catch (PDOException $e) {
     if (str_contains($e->getMessage(), 'UNIQUE'))
@@ -2022,10 +2086,13 @@ function shSavePhoto(string $dataUrl, int $employeeId, string $kind): ?string {
    cách tính — hai nơi tính hai kiểu là sớm muộn lệch nhau. */
 function shBangLuong(int $eid, string $month, $bpMuon = null): array {
 
-  $st = db()->prepare('SELECT id, name, rate, seniority FROM employees WHERE id = ?');
+  $st = db()->prepare('SELECT id, name, rate, seniority, training, start_date, train_end, level_hold FROM employees WHERE id = ?');
   $st->execute([$eid]);
   $emp = $st->fetch();
   if (!$emp) out(['ok' => false, 'error' => 'Không có nhân viên này.'], 404);
+  /* Nhân viên theo hợp đồng mới (có ngày chính thức, hoặc đang đào tạo):
+     thâm niên + chuyên cần tự tính. Người cũ chưa khai gì: như trước. */
+  $hdMoi = $emp['start_date'] !== '' || (int)$emp['training'];
 
   /* Giờ công tháng đó, tách theo bộ phận. Cộng bằng giây rồi mới đổi ra
      giờ, cùng cách với bảng công, để hai nơi không lệch nhau vài phút.
@@ -2033,7 +2100,8 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
      Giữ nguyên số lẻ để nhân ra tiền; chỉ làm tròn lúc đưa lên màn hình.
      Làm tròn trước khi nhân thì bảng lương lệch bảng công vài trăm đồng,
      và không ai biết bên nào mới đúng. */
-  $secsBp = shGioTheoBoPhan($eid, $month);
+  /* Giờ đào tạo (trước ngày chính thức) không tính thù lao — HĐ Điều 3. */
+  $secsBp = shGioTheoBoPhan($eid, $month, shTraTuNgay($emp));
   $gioDu  = array_sum($secsBp) / 3600;
   $gio    = round($gioDu, 2);
 
@@ -2056,6 +2124,65 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
     if ($bp === 0)  return $gioDu;
     if ($bp === -1) return (isset($secsBp[0]) ? $secsBp[0] : 0) / 3600;
     return (isset($secsBp[$bp]) ? $secsBp[$bp] : 0) / 3600;
+  };
+
+  /* Một dòng lưu trong bảng → một hoặc vài dòng hiện ra. Dòng thâm niên
+     tháng có mốc lên Level bị tách đôi: giờ trước mốc tính mức cũ, giờ từ
+     mốc tính mức mới — đúng tới từng ngày, khỏi cãi nhau tháng đó tính
+     Level nào. */
+  $bac = shBacLuong(); $dk = shDieuKienCC(); $cong = null;
+  $cuoiThang = date('Y-m-t', strtotime($month . '-01'));
+  $phan = function (array $r) use ($gioCua, &$cong, $bac, $dk, $emp, $month, $cuoiThang) {
+    $src = $r['source'];
+    $mot = function ($label, $q, $rate, $ghi = '') {
+      return ['label' => $label, 'qty' => $q, 'rate' => $rate, 'amount' => round($q * $rate, 1), 'auto' => $ghi];
+    };
+    if ($src === 'tn' || $src === 'cc') {
+      if ((int)$emp['training']) return [$mot($r['label'], 0, 0, 'Đang đào tạo — chưa tính')];
+      if ($emp['start_date'] === '') return [$mot($r['label'], 0, 0, 'Chưa khai ngày bắt đầu chính thức (màn Nhân viên)')];
+      if ($emp['start_date'] > $cuoiThang) return [$mot($r['label'], 0, 0, 'Chính thức từ ' . date('d/m/Y', strtotime($emp['start_date'])))];
+      if ($cong === null) $cong = shCongXet($emp, $month);
+    }
+    if ($src === 'tn') {
+      $ra = [];
+      $lvs = array_keys($cong['gio_lv']);
+      foreach ($cong['gio_lv'] as $lv => $gio) {
+        $muc = isset($bac[$lv]) ? $bac[$lv]['tn'] : 0;
+        $ghi = count($lvs) > 1 ? ($lv === max($lvs) ? 'lên Level ' . $lv . ' trong tháng' : 'giờ trước mốc lên Level') : '';
+        $ra[] = $mot($r['label'] . ' · Level ' . $lv, $gio, $muc, $ghi);
+      }
+      if (!$ra) {
+        $lv = max(0, shLevelNgay($emp, $cuoiThang));
+        $ra[] = $mot($r['label'] . ' · Level ' . $lv, 0, isset($bac[$lv]) ? $bac[$lv]['tn'] : 0);
+      }
+      return $ra;
+    }
+    if ($src === 'cc') {
+      $lv   = max(0, shLevelNgay($emp, $cuoiThang));
+      $muc  = isset($bac[$lv]) ? $bac[$lv]['cc'] : 0;
+      $tre  = $cong['tre'];
+      $treQua = array_filter($tre, function ($t) use ($dk) { return $t['phut'] > $dk['phut']; });
+      $loi = [];
+      if ($cong['buoi'] < $dk['buoi']) $loi[] = 'thiếu ' . ($dk['buoi'] - $cong['buoi']) . ' buổi';
+      if ($cong['vang']) $loi[] = 'vắng ' . count($cong['vang']) . ' ca đã xếp (' . implode(', ', array_map(function ($v) {
+          return date('d/m', strtotime($v['date'])) . ' ' . mb_strtolower($v['ca']); }, array_slice($cong['vang'], 0, 3))) . ')';
+      if (count($tre) > $dk['tre']) $loi[] = 'trễ ' . count($tre) . ' lần (tối đa ' . $dk['tre'] . ')';
+      if ($treQua) $loi[] = 'có lần trễ quá ' . $dk['phut'] . ' phút (' . implode(', ', array_map(function ($t) {
+          return date('d/m', strtotime($t['date'])) . ' ' . $t['phut'] . 'p'; }, array_slice(array_values($treQua), 0, 3))) . ')';
+      $tuDong = !$loi;
+      $che = (float)$r['qty'];                 // -1 tự động, 1 đạt, 0 không đạt (quản lý chọn)
+      $dat = $che < 0 ? $tuDong : $che > 0;
+      $ghi = $cong['buoi'] . '/' . $dk['buoi'] . ' buổi'
+           . ($tre ? ' · trễ ' . count($tre) . ' lần' : ' · không trễ')
+           . ($loi ? ' — ' . implode('; ', $loi) : ' — đạt')
+           . ($che >= 0 ? ' · quản lý chọn: ' . ($che > 0 ? 'ĐẠT' : 'KHÔNG ĐẠT') : '');
+      $d = $mot($r['label'] . ' · Level ' . $lv, $dat ? 1 : 0, $muc, $ghi);
+      $d['cc'] = $che < 0 ? 'auto' : ($che > 0 ? 'yes' : 'no');
+      $d['cc_auto'] = $tuDong;
+      return [$d];
+    }
+    $q = $src === 'hours' ? $gioCua($r['department_id']) : (float)$r['qty'];
+    return [$mot($r['label'], $q, (float)$r['rate'])];
   };
 
   $st = db()->prepare('SELECT * FROM payroll_items
@@ -2084,7 +2211,13 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
 
   /* Người làm hai bên: tháng mới mở lần đầu mà có thâm niên thì dựng sẵn
      dòng thâm niên ở "Khoản chung" (tính trên tổng giờ cả tháng). */
-  if ($tach && !$tatCa && (float)$emp['seniority'] > 0) {
+  if ($tach && !$tatCa && $hdMoi) {
+    db()->prepare("INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
+                   VALUES (?,?,'Thâm niên','tn',0,0,0,98,?), (?,?,'Chuyên cần','cc',0,-1,0,99,?)")
+        ->execute([$eid, $month, time(), $eid, $month, time()]);
+    $st->execute([$eid, $month]);
+    $tatCa = $st->fetchAll();
+  } elseif ($tach && !$tatCa && (float)$emp['seniority'] > 0) {
     db()->prepare("INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
                    VALUES (?,?,'Thâm niên','hours',0,0,?,99,?)")
         ->execute([$eid, $month, (float)$emp['seniority'], time()]);
@@ -2119,8 +2252,7 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
       $t = 0.0;
       foreach ($tatCa as $r) {
         if ((int)$r['department_id'] !== $id) continue;
-        $q = $r['source'] === 'hours' ? $gioCua($id) : (float)$r['qty'];
-        $t += round($q * (float)$r['rate'], 1);
+        foreach ($phan($r) as $pp) $t += $pp['amount'];
       }
       $tabs[] = ['id' => $id, 'name' => $tenTab($id),
                  /* Tab "Khoản chung" không gắn với giờ của bên nào — hiện
@@ -2190,37 +2322,47 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
     }
     /* Thâm niên tính trên tổng giờ, không thuộc bên nào — hệ số lấy mức thâm
        niên đặt ở màn Nhân viên. */
-    $ins->execute([$eid, $month, 'Thâm niên', 'hours', 0, (float)$emp['seniority'], $t++, $now]);
+    if ($hdMoi) {
+      $ins->execute([$eid, $month, 'Thâm niên', 'tn', 0, 0, $t++, $now]);
+      db()->prepare("INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
+                     VALUES (?,?,'Chuyên cần','cc',0,-1,0,?,?)")->execute([$eid, $month, $t++, $now]);
+    } else {
+      $ins->execute([$eid, $month, 'Thâm niên', 'hours', 0, (float)$emp['seniority'], $t++, $now]);
+    }
 
     $st->execute([$eid, $month]);
     $items = $st->fetchAll();
   }
 
   $rows = []; $tong = 0.0;
-  foreach ($items as $r) {
-    $tuGio = $r['source'] === 'hours';
+  foreach ($items as $r) foreach ($phan($r) as $iPhan => $pp) {
+    $tuGio = in_array($r['source'], ['hours', 'tn'], true);
     $bp    = (int)$r['department_id'];
-    $qtyDu = $tuGio ? $gioCua($bp) : (float)$r['qty'];
-    $tien  = round($qtyDu * (float)$r['rate'], 1);
+    $qtyDu = $pp['qty'];
+    $tien  = $pp['amount'];
     $tong += $tien;
     $rows[] = [
       'id'     => (int)$r['id'],
-      'label'  => $r['label'],
+      'part'   => $iPhan,
+      'label'  => in_array($r['source'], ['tn', 'cc'], true) ? $pp['label'] : $r['label'],
+      'auto_note' => $pp['auto'],
+      'cc'     => $pp['cc'] ?? null,
+      'cc_auto'=> $pp['cc_auto'] ?? null,
       'source' => $r['source'],
       'department_id' => $bp,
       'department'    => $bp === -1 ? 'chưa ghi bộ phận'
                        : ($bp > 0 ? (isset($tenBp[$bp]) ? $tenBp[$bp] : 'bộ phận đã xoá') : null),
-      'qty'    => $tuGio ? round($qtyDu, 2) : (float)$r['qty'],   // số hiển thị
+      'qty'    => $tuGio ? round($qtyDu, 2) : (float)$qtyDu,      // số hiển thị
       /* Số giờ chưa làm tròn của ĐÚNG dòng này, để giao diện nhân ra tiền
          giống hệt máy chủ trong lúc người dùng đang gõ hệ số. */
       'qty_exact' => $qtyDu,
-      'rate'   => (float)$r['rate'],
+      'rate'   => (float)$pp['rate'],
       'note'   => (string)$r['note'],
       'amount' => $tien,
       /* Bảng đã tách theo bên mà còn một dòng tính trên TỔNG giờ thì số giờ
          đó đã được trả ở các bảng bên rồi — để yên là trả trùng. Đánh dấu
          để giao diện nói ra, chứ đừng tự xoá hộ. */
-      'warn_total' => $tach && $tuGio && $bp === 0,
+      'warn_total' => $tach && $r['source'] === 'hours' && $bp === 0,
     ];
   }
 
@@ -2284,9 +2426,25 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
        và quản lý cần biết để vào sửa lại ca. */
     'unassigned_hours' => isset($secsBp[0]) ? round($secsBp[0] / 3600, 2) : 0,
     'total'    => round($tong, 1),
+    'hd'       => shThongTinHd($emp, $month),
     'can_copy' => ((int)$st->fetchColumn()) > 0,
     'prev_month' => $truoc,
   ];
+}
+
+/* Dòng tóm tắt hợp đồng cho đầu bảng lương: Level, buổi đào tạo, nhắc
+   thưởng hoàn thành đào tạo khi đủ 3 tháng chính thức. */
+function shThongTinHd(array $emp, string $month): ?array {
+  if ($emp['start_date'] === '' && !(int)$emp['training']) return null;
+  $cuoi = date('Y-m-t', strtotime($month . '-01'));
+  $kq = ['training' => (int)$emp['training'], 'start_date' => $emp['start_date'],
+         'buoi_dao_tao' => shBuoiDaoTao($emp), 'level' => shLevelNgay($emp, $cuoi),
+         'hold' => (int)$emp['level_hold'], 'next' => shNgayLenLevel($emp, $cuoi), 'thuong_dt' => ''];
+  if ($emp['train_end'] !== '' && $emp['start_date'] !== '') {
+    $du3 = date('Y-m-d', strtotime($emp['start_date'] . ' +3 months'));
+    if (substr($du3, 0, 7) === $month) $kq['thuong_dt'] = $du3;
+  }
+  return $kq;
 }
 
 /* Mọi bảng lương của một người trong tháng — người làm hai bên có hai bảng.
@@ -2302,7 +2460,8 @@ function shBangLuongDu(int $eid, string $month): array {
                'department' => $d['department'], 'tab_hours' => $d['tab_hours'], 'total' => $d['total'],
                'rows' => array_map(function ($r) {
                  return ['label' => $r['label'], 'source' => $r['source'], 'department' => $r['department'],
-                         'qty' => $r['qty'], 'rate' => $r['rate'], 'amount' => $r['amount'], 'note' => $r['note']];
+                         'qty' => $r['qty'], 'rate' => $r['rate'], 'amount' => $r['amount'],
+                         'note' => trim($r['auto_note'] . ($r['auto_note'] !== '' && $r['note'] !== '' ? ' · ' : '') . $r['note'])];
                }, $d['rows'])];
     $tong += $d['total'];
   }
@@ -2319,6 +2478,31 @@ function shLuongDaGui(int $eid, string $month): ?array {
   if (!$r) return null;
   return ['at' => (int)$r['published_at'], 'seen_at' => (int)$r['seen_at'], 'total' => (float)$r['total'],
           'changed' => shLuongDau(shBangLuongDu($eid, $month)) !== $r['sig']];
+}
+
+/* Lưu phần hợp đồng của form Nhân viên: đang đào tạo / ngày chính thức /
+   giữ Level. Ngày chính thức mới (hoặc đổi) → dựng dòng thâm niên + chuyên
+   cần tự tính từ tháng này. */
+function shLuuHopDong(int $id, int $nguoiSua): void {
+  $st = db()->prepare('SELECT training, start_date, level_hold FROM employees WHERE id = ?');
+  $st->execute([$id]);
+  $cu = $st->fetch();
+  if (!$cu) return;
+  $dt  = inp('training')   !== null ? (int)(bool)inp('training') : (int)$cu['training'];
+  $sd  = inp('start_date') !== null ? (string)inp('start_date') : (string)$cu['start_date'];
+  if ($sd !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $sd)) $sd = (string)$cu['start_date'];
+  $giu = inp('level_hold') !== null ? max(-1, min(7, (int)inp('level_hold'))) : (int)$cu['level_hold'];
+  /* Đang đào tạo thì chưa có ngày chính thức — khai cả hai là tự mâu thuẫn. */
+  if ($dt) $sd = '';
+  db()->prepare('UPDATE employees SET training = ?, start_date = ?, level_hold = ? WHERE id = ?')
+      ->execute([$dt, $sd, $giu, $id]);
+  if ($sd !== '' && $sd !== (string)$cu['start_date']) {
+    if ((int)$cu['training'])
+      db()->prepare('UPDATE employees SET train_end = ? WHERE id = ?')->execute([$sd, $id]);
+    shDungThuongTuDong($id);
+  }
+  if ($dt !== (int)$cu['training'] || $sd !== (string)$cu['start_date'] || $giu !== (int)$cu['level_hold'])
+    shAudit($nguoiSua, 'employee_contract', "nv$id đào tạo=$dt chính thức=$sd giữ=$giu");
 }
 
 /* Đổi mức thâm niên của một người: ghi vào hồ sơ, và sửa luôn dòng "Thâm

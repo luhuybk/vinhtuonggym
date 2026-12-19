@@ -1064,3 +1064,16 @@ details.quayout{margin-top:6px;padding:12px 14px}
 .sbx{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;border:1px solid var(--line);color:var(--tx2)}
 .sbx.on{background:rgba(52,199,89,.16);border-color:var(--ok);color:var(--ok)}
 .sbx.tay{border-style:dashed;color:var(--warn);border-color:var(--warn)}
+.ptgat label{font-size:13px;font-weight:600;padding:7px 12px;background:var(--bg3);color:var(--tx2);white-space:nowrap;cursor:pointer;margin:0}
+.ptgat label+label{border-left:1px solid var(--line)}
+.ptgat label.on{background:var(--acc);color:#fff}
+.badge.dt{background:rgba(255,184,0,.14);color:var(--warn)}
+.tkb .o span.dt{opacity:.75;font-style:italic}
+.luong tr.tudong td{background:rgba(255,255,255,.02)}
+.luong .tdghi{font-size:12px;margin-top:2px;white-space:normal;max-width:340px}
+.ccnut{font-size:12px;font-weight:600;padding:3px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg3);cursor:pointer;white-space:nowrap}
+.ccnut.dat{color:var(--ok);border-color:var(--ok)}
+.ccnut.rot{color:var(--bad);border-color:var(--bad)}
+.hdluong{margin-top:6px;font-size:13px}
+.hdluong .hdnhac{margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(255,184,0,.1);color:var(--tx)}
+.lvbang input.o{width:80px}
