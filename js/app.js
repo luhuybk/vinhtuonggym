@@ -1182,7 +1182,7 @@ const App = {
 
     const tinhLai = () => {
       let tong = 0;
-      bang.querySelectorAll('tbody tr').forEach(tr => {
+      bang.querySelectorAll('tbody tr.plrow').forEach(tr => {
         const oGiaTri = tr.querySelector('[data-f="qty"]');
         /* Dòng theo giờ công: lấy số giờ ĐẦY ĐỦ giấu trong data-v, không lấy
            con số đang hiển thị — cái đó đã làm tròn để cho dễ đọc, nhân với
@@ -1193,9 +1193,11 @@ const App = {
         const rate = oHs ? doiSo(oHs.value) : Number((tr.querySelector('.hsco') || {dataset: {}}).dataset.v || 0);
         const tien = Math.round(qty * rate * 10) / 10;
         tong += tien;
-        tr.querySelector('[data-tien]').textContent = tien ? tienLuong(tien) : '';
+        const o = tr.querySelector('[data-tien]');
+        o.textContent = tienLuong(tien); o.classList.toggle('zero', !tien);
       });
       document.getElementById('tongLuong').textContent = tienLuong(tong);
+      const tren = document.getElementById('tongTren'); if (tren) tren.textContent = tienLuong(tong);
     };
 
     bang.querySelectorAll('.o').forEach(o => {
@@ -1220,9 +1222,9 @@ const App = {
             department_id: this.data.pay.split ? this.data.pay.department_id : undefined
           });
           document.getElementById('tongLuong').textContent = tienLuong(this.data.pay.total);
+          const tren = document.getElementById('tongTren'); if (tren) tren.textContent = tienLuong(this.data.pay.total);
           const moi = this.data.pay.rows.find(r => r.id === Number(tr.dataset.id));
-          if (moi) tr.querySelector('[data-tien]').textContent =
-            moi.amount ? tienLuong(moi.amount) : '';
+          if (moi){ const o = tr.querySelector('[data-tien]'); o.textContent = tienLuong(moi.amount); o.classList.toggle('zero', !moi.amount); }
         }catch(e){ toast(e.message, 'bad'); }
       });
     });

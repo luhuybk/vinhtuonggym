@@ -782,16 +782,20 @@ doiMatKhau(){
 
 /* Mỗi khoản một dòng, cộng lại ra lương tháng. Bấm vào ô nào sửa ô đó,
    và "+ Thêm dòng" y như chèn dòng trong Excel. */
+hdBadge(hd){
+  if (!hd) return '';
+  return hd.training ? `<span class="badge dt">🎓 Đào tạo · ${hd.buoi_dao_tao} buổi</span>`
+                     : `<span class="badge on">Level ${hd.level}</span>`;
+},
+
 /* Dòng hợp đồng ở đầu bảng lương: đào tạo / Level / nhắc thưởng. */
 hdLuong(hd){
   if (!hd) return '';
-  if (hd.training) return `<div class="hdluong"><span class="badge dt">🎓 Đang đào tạo · ${hd.buoi_dao_tao} buổi</span>
-    <span class="dim">giờ công chưa tính thù lao (HĐ Điều 3). Chuyển chính thức ở màn Nhân viên.</span></div>`;
-  return `<div class="hdluong"><span class="badge on">Level ${hd.level}</span>
-    <span class="dim">chính thức từ ${ngayDMY(hd.start_date)}${hd.next ? ' · lên Level kế ' + ngayDMY(hd.next) : ''}${
-      hd.hold >= 0 ? ' · đang giữ Level' : ''}${hd.buoi_dao_tao ? ` · ${hd.buoi_dao_tao} buổi đào tạo trước đó không tính thù lao` : ''}</span>
+  if (hd.training) return `<div class="dim plhd">Đang đào tạo — giờ công chưa tính thù lao (HĐ Điều 3). Chuyển chính thức ở màn Nhân viên.</div>`;
+  return `<div class="dim plhd">Chính thức từ ${ngayDMY(hd.start_date)}${hd.next ? ' · lên Level kế ' + ngayDMY(hd.next) : ' · Level cao nhất'}${
+      hd.hold >= 0 ? ' · <span style="color:var(--warn)">đang giữ Level</span>' : ''}${hd.buoi_dao_tao ? ` · ${hd.buoi_dao_tao} buổi đào tạo không tính thù lao` : ''}</div>
     ${hd.thuong_dt ? `<div class="hdnhac">🎁 Ngày ${ngayDMY(hd.thuong_dt)} đủ 3 tháng chính thức → <b>Thưởng hoàn thành đào tạo 300.000đ</b>
-      (PL01 mục 5) nếu vẫn đang làm. Bấm “+ Thêm dòng” để thêm.</div>` : ''}</div>`;
+      (PL01 mục 5) nếu vẫn đang làm. Bấm “+ Thêm dòng” để thêm.</div>` : ''}`;
 },
 
 levelForm(lv, cc){
@@ -821,47 +825,49 @@ payroll(d, dsNhanVien){
   /* Mỗi ô là một <input> thật, gõ thẳng vào rồi rời ô là lưu. Trước đây
      dùng hộp thoại prompt() — trình duyệt chặn nó trong chế độ "thêm vào
      màn hình chính", nên bấm vào ô không có gì xảy ra và không báo lỗi. */
+  /* Mỗi dòng: tên khoản + một dòng mô tả nhỏ (lấy từ đâu, Level, lý do) ở
+     cột trái; số thẳng cột bên phải kèm đơn vị. Dòng tự tính chỉ sửa được
+     ghi chú (và nút đạt/không đạt của chuyên cần). Thâm niên tháng có mốc
+     lên Level hiện thành 2 dòng cùng id; xoá + ghi chú chỉ ở dòng đầu. */
   const hang = d.rows.map(r => {
-    const tuGio = r.source === 'hours';
-    /* Thâm niên / chuyên cần: tự tính theo Level, không gõ — chỉ có ghi chú
-       (và nút đổi đạt/không đạt của chuyên cần). Thâm niên tháng có mốc lên
-       Level hiện thành 2 dòng cùng một id; nút xoá + ghi chú chỉ ở dòng đầu. */
-    if (r.source === 'tn' || r.source === 'cc') {
-      const dau = !r.part;
-      const ccNut = r.source === 'cc' ? `<button class="ccnut ${r.qty ? 'dat' : 'rot'}" data-act="ccDoi" data-id="${r.id}" data-mode="${r.cc}"
-          title="Bấm để đổi: tự động → đạt → không đạt">${r.qty ? '✓ đạt' : '✗ không đạt'}${r.cc === 'auto' ? '' : ' ·tay'}</button>` : '';
-      return `<tr data-id="${r.id}" class="tudong">
-        <td class="khoancol"><b>${esc(r.label)}</b> <span class="bptag">tự tính</span>
-          ${r.auto_note ? `<div class="dim tdghi">${esc(r.auto_note)}</div>` : ''}</td>
-        <td class="num">${r.source === 'cc' ? ccNut + `<span class="tugio" data-v="${r.qty}" hidden></span>`
-          : `<span class="tugio" data-v="${r.qty_exact}" title="giờ công chính thức tính ở Level này">${so(r.qty)}</span>`}</td>
-        <td class="num"><span class="hsco" data-v="${r.rate}">${r.rate ? so(r.rate) : '0'}</span></td>
-        <td class="num tien" data-tien>${r.amount ? tienLuong(r.amount) : ''}</td>
-        <td>${dau ? `<input class="o" data-f="note" value="${esc(r.note || '')}" placeholder="—">` : ''}</td>
-        <td>${dau ? `<button class="xoa" data-act="payDel" data-id="${r.id}" data-label="${esc(r.label)}" title="Xoá dòng">×</button>` : ''}</td>
-      </tr>`;
+    const src  = r.source;
+    const tu   = src === 'tn' || src === 'cc';
+    const dau  = !r.part;
+    const lv   = (r.label.match(/ · Level (\d+)$/) || [])[1];
+    const ten  = tu ? r.label.replace(/ · Level \d+$/, '') : r.label;
+    let meta = '', ly = '';
+    if (src === 'hours') meta = `<span class="pltag gio">⏱ theo giờ công</span>${r.department && !d.split ? `<span class="pltag">${esc(r.department)}</span>` : ''}${
+        r.warn_total ? `<span class="pltag canh" title="Dòng này nhân với TỔNG giờ cả tháng, mà số giờ đó đã được trả ở các bảng theo bên. Để yên là trả trùng.">tính trên TỔNG giờ</span>` : ''}`;
+    else if (src === 'manual') meta = '<span class="pltag">✎ nhập tay</span>';
+    else {
+      meta = `<span class="pltag tu">⚙ tự tính</span>${lv != null ? `<span class="pltag lv">Level ${lv}</span>` : ''}`;
+      if (src === 'cc' && r.auto_note) {
+        const [soLieu, lyDo = ''] = r.auto_note.split(' — ');
+        const lyGon = lyDo.replace(/ · quản lý chọn: .*$/, '');
+        ly = `<div class="plly"><span>${esc(soLieu)}</span>${lyGon && lyGon !== 'đạt'
+          ? `<span class="plloi">${esc(lyGon)}</span>` : (lyGon === 'đạt' ? '<span class="pldat">đủ điều kiện</span>' : '')}</div>`;
+      } else if (r.auto_note) ly = `<div class="plly"><span>${esc(r.auto_note)}</span></div>`;
     }
-    return `<tr data-id="${r.id}">
-      <td class="khoancol">
-        <input class="o oten" data-f="label" value="${esc(r.label)}"
-               placeholder="tên khoản">
-        ${!d.split && r.department ? `<span class="bptag">${esc(r.department)}</span>` : ''}
-        ${r.warn_total ? `<span class="bptag canh"
-             title="Dòng này nhân với TỔNG giờ cả tháng, mà số giờ đó đã được trả ở các bảng theo bên. Để yên là trả trùng."
-             >tính trên TỔNG giờ</span>` : ''}</td>
-      <td>${tuGio
-        ? `<span class="tugio" data-v="${r.qty_exact}"
-                 title="${r.department ? 'giờ công bên ' + esc(r.department) : 'tổng giờ công tháng này'}"
-                 >${so(r.qty)}</span>`
-        : `<input class="o num" data-f="qty" inputmode="decimal"
-                  value="${r.qty || ''}" placeholder="0">`}</td>
-      <td><input class="o num" data-f="rate" inputmode="decimal"
-                 value="${r.rate || ''}" placeholder="0"></td>
-      <td class="num tien" data-tien>${r.amount ? tienLuong(r.amount) : ''}</td>
-      <td><input class="o" data-f="note" value="${esc(r.note || '')}"
-                 placeholder="—"></td>
-      <td><button class="xoa" data-act="payDel" data-id="${r.id}"
-             data-label="${esc(r.label)}" title="Xoá dòng">×</button></td>
+    const giaTri = src === 'cc'
+      ? `<button class="ccnut ${r.qty ? 'dat' : 'rot'}" data-act="ccDoi" data-id="${r.id}" data-mode="${r.cc}"
+           title="Bấm để đổi: tự động → đạt → không đạt">${r.qty ? '✓ Đạt' : '✗ Không đạt'}</button>${
+           r.cc && r.cc !== 'auto' ? '<div class="pltay">chọn tay</div>' : ''}<span class="tugio" data-v="${r.qty}" hidden></span>`
+      : (src === 'hours' || src === 'tn')
+        ? `<span class="tugio" data-v="${r.qty_exact}" title="${src === 'tn' ? 'giờ công chính thức tính ở Level này'
+            : (r.department ? 'giờ công bên ' + esc(r.department) : 'tổng giờ công tháng này')}">${so(r.qty)}</span><small>giờ</small>`
+        : `<input class="o num" data-f="qty" inputmode="decimal" value="${r.qty || ''}" placeholder="0">`;
+    const heSo = tu
+      ? `<span class="hsco" data-v="${r.rate}">${so(r.rate || 0)}</span><small>${src === 'tn' ? 'k/giờ' : 'k'}</small>`
+      : `<input class="o num" data-f="rate" inputmode="decimal" value="${r.rate || ''}" placeholder="0"><small>${src === 'hours' ? 'k/giờ' : 'k'}</small>`;
+    return `<tr data-id="${r.id}" class="plrow ${src}${dau ? '' : ' phu'}">
+      <td class="plkhoan">${tu ? `<div class="plten">${esc(ten)}</div>`
+          : `<input class="o oten" data-f="label" value="${esc(r.label)}" placeholder="tên khoản">`}
+        <div class="plmeta">${meta}</div>${ly}</td>
+      <td class="plso" data-nhan="Giá trị">${giaTri}</td>
+      <td class="plso plhs" data-nhan="Hệ số">${heSo}</td>
+      <td class="pltien${r.amount ? '' : ' zero'}" data-tien>${tienLuong(r.amount)}</td>
+      <td class="plghi">${dau ? `<input class="o" data-f="note" value="${esc(r.note || '')}" placeholder="ghi chú…">` : ''}</td>
+      <td class="plx">${dau ? `<button class="xoa" data-act="payDel" data-id="${r.id}" data-label="${esc(r.label)}" title="Xoá dòng">×</button>` : ''}</td>
     </tr>`;
   }).join('');
 
@@ -884,13 +890,21 @@ payroll(d, dsNhanVien){
          >${esc(t.name)}${t.total ? `<i>${tienLuong(t.total)}</i>` : ''}</button>`).join('')}
     </div>` : ''}
 
-    <div class="card hscard">
-      <div class="grow"><b>${esc(d.employee.name)}</b>
-        ${d.split ? `<div class="dim">Bảng lương <b>${esc(d.department)}</b>${
-            d.tab_hours !== null ? ` · ${so(d.tab_hours)} giờ bên này` : ''}</div>`
-          : `<div class="dim">Giờ công tháng này: <b>${so(d.hours)}</b> giờ${d.hd && d.hd.buoi_dao_tao && !d.hd.training ? ' (tính từ ngày chính thức)' : ''}</div>`}
-        ${Views.hdLuong(d.hd)}</div>
-      <button class="btn ghost nho" data-act="sharePay" title="Tải / chia sẻ ảnh bảng lương">🖼 Ảnh</button>
+    <div class="card plhead">
+      <div class="grow">
+        <div class="plnguoi">${esc(d.employee.name)} ${Views.hdBadge(d.hd)}</div>
+        ${Views.hdLuong(d.hd)}
+        <div class="plstat">
+          <span><b>${so(d.split ? (d.tab_hours ?? 0) : d.hours)}</b> giờ công${d.split ? ' bên ' + esc(d.department) : ''}${
+            d.hd && d.hd.buoi_dao_tao && !d.hd.training ? ' <em>(từ ngày chính thức)</em>' : ''}</span>
+          <span>tháng ${Number(d.month.slice(5))}/${d.month.slice(0, 4)}</span>
+        </div>
+      </div>
+      <div class="pltongbox">
+        <div class="dim">Tổng lương</div>
+        <b id="tongTren">${tienLuong(d.total)}</b>
+        <button class="btn ghost nho" data-act="sharePay" title="Tải / chia sẻ ảnh bảng lương">🖼 Lưu ảnh</button>
+      </div>
     </div>
 
     <div class="card guicard${d.published ? (d.published.changed ? ' canh' : ' da') : ''}">
@@ -907,16 +921,14 @@ payroll(d, dsNhanVien){
     </div>
 
     <div class="tblwrap">
-      <table class="luong" id="bangLuong">
+      <table class="luong pl" id="bangLuong">
+        <colgroup><col><col class="c-so"><col class="c-hs"><col class="c-tien"><col class="c-ghi"><col class="c-x"></colgroup>
         <thead><tr>
-          <th class="khoancol">Khoản</th><th class="num">Giá trị</th><th class="num" title="theo nghìn đồng: 18 = 18.000đ">Hệ số (k)</th>
+          <th>Khoản</th><th class="num">Giá trị</th><th class="num" title="theo nghìn đồng: 18 = 18.000đ">Hệ số</th>
           <th class="num">Thành tiền</th><th>Ghi chú</th><th></th>
         </tr></thead>
-        <tbody>${hang}</tbody>
-        <tfoot><tr>
-          <th colspan="3">Tổng lương</th>
-          <td class="num tong" id="tongLuong">${tienLuong(d.total)}</td><td colspan="2"></td>
-        </tr></tfoot>
+        <tbody>${hang || '<tr><td colspan="6" class="dim" style="padding:18px">Chưa có khoản nào.</td></tr>'}</tbody>
+        <tfoot><tr><td colspan="6"><div class="pltongdong"><span>Tổng lương</span><b id="tongLuong">${tienLuong(d.total)}</b></div></td></tr></tfoot>
       </table>
     </div>
 

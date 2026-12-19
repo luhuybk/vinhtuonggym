@@ -91,7 +91,8 @@ function veBangLuong(d, tenQuan){
 
     c.textAlign = 'right';
     c.fillStyle = '#5b6b8a'; font(14);
-    c.fillText(r.qty ? so(r.qty) : '—', x.qty, y - 12);
+    /* Chuyên cần: 1/0 đọc không ra nghĩa — ghi thẳng đạt hay không. */
+    c.fillText(r.source === 'cc' ? (r.qty ? 'Đạt' : 'Không đạt') : (r.qty ? so(r.qty) : '—'), x.qty, y - 12);
     c.fillText(r.rate ? so(r.rate) : '—', x.rate, y - 12);
     c.fillStyle = '#101828'; font(15, true);
     c.fillText(r.amount ? tienLuong(r.amount) : '—', x.tien, y - 12);
