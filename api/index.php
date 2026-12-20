@@ -485,6 +485,7 @@ case 'my_status': {
                      ? (int)$open['department_id'] : null,
     'last_department_id' => $bpGanNhat === false ? null : (int)$bpGanNhat,
     'forgot'    => shCaQuenCuaToi((int)$u['id']),
+    'sotay'     => shSoTayMoi((int)$u['id']),
   ]);
 }
 
@@ -629,7 +630,8 @@ case 'today': {
               /* Nhân viên đã tự báo giờ về → quản lý duyệt một chạm. */
               'claim' => $r['out_claim'] !== null ? date('H:i', (int)$r['out_claim']) : null,
               'claim_hours' => $r['out_claim'] !== null ? round(((int)$r['out_claim'] - (int)$r['clock_in_at']) / 3600, 2) : null];
-  out(['ok' => true, 'date' => $date, 'rows' => $rows, 'review' => $xem, 'loi_moi' => shLoiMoi((int)$u['id'])]);
+  out(['ok' => true, 'date' => $date, 'rows' => $rows, 'review' => $xem, 'loi_moi' => shLoiMoi((int)$u['id']),
+       'sotay_hoi' => (int)db()->query("SELECT COUNT(*) FROM handbook_asks WHERE status = 'pending'")->fetchColumn()]);
 }
 
 /* Bảng công cả quán trong tháng, gom theo người — số để trả lương.
@@ -1494,6 +1496,168 @@ case 'rate_save': {
     shAudit((int)$u['id'], 'rate_save', "nv$eid = $rate");
   }
   out(['ok' => true]);
+}
+
+/* ===== sổ tay hỏi – đáp ===== */
+
+/* Ai đăng nhập cũng đọc được. Nhân viên chỉ thấy điều đã cho hiện; quản lý
+   thấy cả bản nháp + các câu hỏi đang chờ. mark = đánh dấu đã đọc tới giờ. */
+case 'handbook_list': {
+  $u   = shRequireUser();
+  $ql  = in_array($u['role'], ['manager', 'owner'], true);
+  $uid = (int)$u['id'];
+  $moc = (int)shSetting('sotay_seen_' . $uid, '0');
+  $rows = [];
+  foreach (db()->query('SELECT * FROM handbook' . ($ql ? '' : ' WHERE active = 1') . ' ORDER BY no')->fetchAll() as $r)
+    $rows[] = ['id' => (int)$r['id'], 'no' => (int)$r['no'], 'title' => $r['title'], 'body' => $r['body'], 'grp' => $r['grp'],
+               'active' => (int)$r['active'], 'updated_at' => (int)$r['updated_at'],
+               'new' => (int)$r['active'] && (int)$r['updated_at'] > $moc];
+  $sua = function ($a) {
+    return ['id' => (int)$a['id'], 'text' => $a['text'], 'status' => $a['status'], 'name' => $a['name'] ?? null,
+            'answer_no' => $a['answer_no'] !== null ? (int)$a['answer_no'] : null, 'reply' => $a['reply'],
+            'created_at' => (int)$a['created_at'], 'answered_at' => (int)$a['answered_at'], 'unseen' => $a['status'] === 'answered' && !(int)$a['seen_at']];
+  };
+  $st = db()->prepare('SELECT * FROM handbook_asks WHERE employee_id = ? ORDER BY id DESC LIMIT 10');
+  $st->execute([$uid]);
+  $cuaToi = array_map($sua, $st->fetchAll());
+  $cho = [];
+  if ($ql) $cho = array_map($sua, db()->query("SELECT a.*, e.name FROM handbook_asks a JOIN employees e ON e.id = a.employee_id
+                                               WHERE a.status = 'pending' ORDER BY a.id")->fetchAll());
+  if (inp('mark')) {
+    shSetSetting('sotay_seen_' . $uid, (string)time());
+    db()->prepare("UPDATE handbook_asks SET seen_at = ? WHERE employee_id = ? AND status = 'answered' AND seen_at = 0")
+        ->execute([time(), $uid]);
+  }
+  out(['ok' => true, 'rows' => $rows, 'my_asks' => $cuaToi, 'asks' => $cho, 'can_edit' => $ql]);
+}
+
+case 'handbook_save': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  /* Chỉ nhận chữ — gửi mảng lên thì coi như bỏ trống, không thành "Array". */
+  $chu  = function ($k) { $v = inp($k, ''); return is_scalar($v) ? trim((string)$v) : ''; };
+  $ten  = mb_substr($chu('title'), 0, 200);
+  $than = mb_substr($chu('body'), 0, 6000);
+  $nhom = mb_substr($chu('grp'), 0, 40);
+  $hien = inp('active') === null ? 1 : (int)(bool)inp('active');
+  if ($ten === '') out(['ok' => false, 'error' => 'Chưa viết câu hỏi / tiêu đề.'], 400);
+  $cu = null;
+  if ($id > 0) {
+    $st = db()->prepare('SELECT * FROM handbook WHERE id = ?');
+    $st->execute([$id]);
+    $cu = $st->fetch();
+    if (!$cu) out(['ok' => false, 'error' => 'Điều này không còn nữa.'], 404);
+  }
+  /* Số điều: để trống thì lấy số kế tiếp. Số là thứ chủ đọc cho nhân viên
+     nên phải duy nhất và không tự đổi. */
+  $so = (int)inp('no', 0);
+  if ($so <= 0) $so = $cu ? (int)$cu['no'] : (int)db()->query('SELECT COALESCE(MAX(no), 0) + 1 FROM handbook')->fetchColumn();
+  $st = db()->prepare('SELECT title FROM handbook WHERE no = ? AND id <> ?');
+  $st->execute([$so, $id]);
+  if ($trung = $st->fetchColumn())
+    out(['ok' => false, 'error' => "Số điều $so đã dùng cho “{$trung}”. Chọn số khác."], 409);
+  $now = time();
+  if ($cu) {
+    /* Chỉ khi nội dung đổi (hoặc vừa cho hiện) mới tính là "mới" với nhân
+       viên — sửa nhóm hay đổi số thì không làm phiền ai. */
+    $doi = $ten !== $cu['title'] || $than !== $cu['body'] || ($hien && !(int)$cu['active']);
+    db()->prepare('UPDATE handbook SET no = ?, title = ?, body = ?, grp = ?, active = ?, updated_at = ? WHERE id = ?')
+        ->execute([$so, $ten, $than, $nhom, $hien, $doi ? $now : (int)$cu['updated_at'], $id]);
+  } else {
+    db()->prepare('INSERT INTO handbook (no, title, body, grp, active, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)')
+        ->execute([$so, $ten, $than, $nhom, $hien, (int)$u['id'], $now, $now]);
+    $id = (int)db()->lastInsertId();
+  }
+  /* Viết điều này để trả lời một câu hỏi đang chờ → đóng luôn câu hỏi đó. */
+  $hoi = (int)inp('ask_id', 0);
+  if ($hoi > 0)
+    db()->prepare("UPDATE handbook_asks SET status = 'answered', answer_no = ?, answered_at = ?, answered_by = ?, seen_at = 0 WHERE id = ?")
+        ->execute([$so, $now, (int)$u['id'], $hoi]);
+  shAudit((int)$u['id'], 'handbook_save', "điều $so: $ten");
+  out(['ok' => true, 'id' => $id, 'no' => $so]);
+}
+
+case 'handbook_del': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT no, title FROM handbook WHERE id = ?');
+  $st->execute([$id]);
+  $r = $st->fetch();
+  if (!$r) out(['ok' => false, 'error' => 'Điều này không còn nữa.'], 404);
+  db()->prepare('DELETE FROM handbook WHERE id = ?')->execute([$id]);
+  shAudit((int)$u['id'], 'handbook_del', "điều {$r['no']}: {$r['title']}");
+  out(['ok' => true]);
+}
+
+/* Nhân viên gửi câu hỏi / góp ý. */
+case 'handbook_ask': {
+  $u = shRequireUser();
+  $chu = is_scalar(inp('text', '')) ? mb_substr(trim((string)inp('text', '')), 0, 600) : '';
+  if (mb_strlen($chu) < 5) out(['ok' => false, 'error' => 'Viết rõ câu hỏi / góp ý một chút nhé.'], 400);
+  $st = db()->prepare("SELECT COUNT(*) FROM handbook_asks WHERE employee_id = ? AND status = 'pending'");
+  $st->execute([(int)$u['id']]);
+  if ((int)$st->fetchColumn() >= 5) out(['ok' => false, 'error' => 'Bạn đang có 5 câu chờ trả lời — đợi quản lý trả lời bớt đã.'], 429);
+  db()->prepare('INSERT INTO handbook_asks (employee_id, text, created_at) VALUES (?,?,?)')->execute([(int)$u['id'], $chu, time()]);
+  out(['ok' => true]);
+}
+
+/* Quản lý trả lời một câu hỏi: chỉ tới một điều có sẵn và / hoặc nhắn một
+   câu; hoặc xoá câu hỏi (del). */
+case 'handbook_answer': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT id FROM handbook_asks WHERE id = ?');
+  $st->execute([$id]);
+  if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Câu hỏi này không còn nữa.'], 404);
+  if (inp('del')) {
+    db()->prepare('DELETE FROM handbook_asks WHERE id = ?')->execute([$id]);
+    out(['ok' => true]);
+  }
+  $so  = (int)inp('answer_no', 0);
+  $loi = is_scalar(inp('reply', '')) ? mb_substr(trim((string)inp('reply', '')), 0, 600) : '';
+  if ($so > 0) {
+    $st = db()->prepare('SELECT 1 FROM handbook WHERE no = ? AND active = 1');
+    $st->execute([$so]);
+    if (!$st->fetchColumn()) out(['ok' => false, 'error' => "Chưa có điều $so đang hiện cho nhân viên."], 400);
+  }
+  if ($so <= 0 && $loi === '') out(['ok' => false, 'error' => 'Chọn một điều hoặc viết câu trả lời.'], 400);
+  db()->prepare("UPDATE handbook_asks SET status = 'answered', answer_no = ?, reply = ?, answered_at = ?, answered_by = ?, seen_at = 0 WHERE id = ?")
+      ->execute([$so > 0 ? $so : null, $loi, time(), (int)$u['id'], $id]);
+  out(['ok' => true]);
+}
+
+/* Sổ tay còn trống: dựng sẵn vài điều MẪU soạn từ hợp đồng giao khoán và
+   cách app đang chạy — ở dạng NHÁP, chủ đọc lại, sửa cho đúng ý rồi mới
+   bấm cho hiện. */
+case 'handbook_seed': {
+  $u = shRequireManager();
+  if ((int)db()->query('SELECT COUNT(*) FROM handbook')->fetchColumn() > 0)
+    out(['ok' => false, 'error' => 'Sổ tay đã có nội dung — mẫu chỉ dùng khi còn trống.'], 409);
+  [$min, $max] = shGioiHanCa();
+  $cc = shDieuKienCC(); $bac = shBacLuong();
+  $k = function ($v) { return number_format($v * 1000, 0, ',', '.') . 'đ'; };
+  $lv = [];
+  foreach ($bac as $i => $b)
+    $lv[] = "• Level $i — " . ($b['m'] ? "đủ {$b['m']} tháng chính thức" : 'tháng đầu chính thức') . ': thâm niên +' . $k($b['tn']) . '/giờ, chuyên cần ' . $k($b['cc']) . '/tháng';
+  $mau = [
+    ['Chấm công', 'Quên bấm RA CA thì làm sao?',
+     "Quá " . SH_MAX_SHIFT_HOURS . " tiếng không bấm Ra ca, máy tự đóng ca đó với 0 giờ công.\n\nLần sau mở app, bạn sẽ thấy khung vàng “Bạn quên chấm ra”:\n1. Điền giờ bạn về thật hôm đó.\n2. Bấm “Báo giờ về”.\n3. Quản lý duyệt là công được tính lại.\n\nKhông cần nhắn riêng. Nhớ bấm RA CA trước khi về."],
+    ['Chấm công', 'Vào ca trễ mấy phút thì bị tính là đi trễ?',
+     "App so giờ bạn bấm VÀO CA với giờ bắt đầu ca.\n• Bấm muộn trong {$cc['du']} phút đầu: chưa tính trễ.\n• Muộn hơn: tính 1 lần trễ.\n\nTheo hợp đồng nên có mặt trước giờ ca 10 phút để nhận bàn giao."],
+    ['Lương', 'Thưởng chuyên cần tính thế nào?',
+     "Mỗi tháng đạt đủ các điều kiện sau thì có thưởng chuyên cần:\n• Làm đủ các ca đã được xếp, tối thiểu {$cc['buoi']} buổi/tháng (làm từ nửa ca trở lên mới tính 1 buổi).\n• Không vắng ca nào đã xếp.\n• Đi trễ không quá {$cc['tre']} lần, mỗi lần không quá {$cc['phut']} phút.\n• Không nghỉ đột xuất (báo nghỉ dưới 24 giờ).\n\nThiếu một điều kiện là tháng đó không đạt. Mức thưởng theo Level — xem điều về Level."],
+    ['Lương', 'Level và thâm niên tính thế nào?',
+     "Level tính theo thời gian làm chính thức (không tính giai đoạn đào tạo), kèm đánh giá đạt:\n" . implode("\n", $lv) . "\n\nThâm niên = số giờ làm × mức của Level. Bảng lương tự tính, bạn xem ở Thêm → Lương của tôi."],
+    ['Ca làm', 'Đăng ký ca tuần sau khi nào? Mỗi tuần làm mấy buổi?',
+     "• Đăng ký buổi rảnh của tuần kế tiếp trên app (mục Lịch trực) trước 19:00 thứ Bảy.\n• Mỗi người được xếp khoảng {$min}–{$max} buổi/tuần, tối thiểu {$cc['buoi']} buổi/tháng.\n• Ca đã được xếp và chốt là ca cam kết."],
+    ['Ca làm', 'Muốn đổi ca hoặc nhờ người trực hộ thì sao?',
+     "• Báo quản lý xác nhận trước ít nhất 24 giờ.\n• Tối đa 2 lần/tháng.\n• Người trực hộ đi trễ, bỏ ca hoặc làm sai thì người nhờ cũng mất chuyên cần tháng đó."],
+  ];
+  $ins = db()->prepare('INSERT INTO handbook (no, title, body, grp, active, created_by, created_at, updated_at) VALUES (?,?,?,?,0,?,?,?)');
+  $now = time();
+  foreach ($mau as $i => $m) $ins->execute([$i + 1, $m[1], $m[2], $m[0], (int)$u['id'], $now, $now]);
+  shAudit((int)$u['id'], 'handbook_seed', count($mau) . ' điều mẫu (nháp)');
+  out(['ok' => true, 'count' => count($mau)]);
 }
 
 /* ===== bảng lương ===== */
@@ -2563,6 +2727,17 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
     'can_copy' => ((int)$st->fetchColumn()) > 0,
     'prev_month' => $truoc,
   ];
+}
+
+/* Sổ tay có gì mới cho người này: số điều mới / vừa sửa từ lần đọc trước, và
+   số câu hỏi của họ vừa được trả lời. */
+function shSoTayMoi(int $uid): array {
+  $st = db()->prepare('SELECT COUNT(*) FROM handbook WHERE active = 1 AND updated_at > ?');
+  $st->execute([(int)shSetting('sotay_seen_' . $uid, '0')]);
+  $moi = (int)$st->fetchColumn();
+  $st = db()->prepare("SELECT COUNT(*) FROM handbook_asks WHERE employee_id = ? AND status = 'answered' AND seen_at = 0");
+  $st->execute([$uid]);
+  return ['moi' => $moi, 'tra_loi' => (int)$st->fetchColumn()];
 }
 
 /* Ca của chính mình còn treo vì quên chấm ra (40 ngày gần đây) — để nhắc

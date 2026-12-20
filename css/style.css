@@ -1191,3 +1191,35 @@ table.pl.plall tfoot td.pltien{color:var(--ok);font-size:17px}
 .plcanh .list .item{align-items:center;gap:8px;flex-wrap:wrap}
 .loimoi{border-color:color-mix(in srgb,var(--bad) 45%,transparent)}
 .loidong code{display:block;white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.45;color:var(--tx)}
+
+/* ---------------- sổ tay hỏi – đáp ---------------- */
+.sttim{width:100%;padding:12px 14px;border-radius:12px;background:var(--bg2);border:1px solid var(--line);color:var(--tx);font-size:15px}
+.sttim:focus{outline:none;border-color:var(--acc)}
+.stds{margin-top:12px;display:flex;flex-direction:column;gap:8px}
+.stdieu{background:var(--bg2);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.stdieu[open]{border-color:color-mix(in srgb,var(--acc) 55%,var(--line))}
+.stdieu.nhap{border-style:dashed}
+.stdieu summary{display:flex;align-items:center;gap:12px;padding:12px 14px;cursor:pointer;list-style:none}
+.stdieu summary::-webkit-details-marker{display:none}
+.stso{flex:none;min-width:38px;height:38px;padding:0 6px;border-radius:11px;display:flex;align-items:center;justify-content:center;
+      background:color-mix(in srgb,var(--acc) 16%,transparent);color:var(--acc);font-weight:800;font-size:17px;font-variant-numeric:tabular-nums}
+.stdieu[open] .stso{background:var(--acc);color:#fff}
+.sttieu{display:block;font-weight:600;font-size:15px;line-height:1.35}
+.stphu{display:flex;gap:5px;flex-wrap:wrap;margin-top:4px}
+.stphu:empty{display:none}
+.stmui{color:var(--tx3);font-size:18px;transition:transform .15s}
+.stdieu[open] .stmui{transform:rotate(90deg)}
+.stbody{padding:2px 16px 12px 64px;white-space:pre-wrap;word-break:break-word;font-size:15px;line-height:1.6;color:var(--tx)}
+.stbody a{color:var(--acc)}
+.stnut{gap:6px;padding:8px 12px 12px 64px;align-items:center;flex-wrap:wrap}
+.stnut .btn{padding:6px 11px;font-size:13px}
+.stta{width:100%;padding:12px;border-radius:10px;background:var(--bg3);border:1px solid var(--line);color:var(--tx);font:inherit;font-size:15px;line-height:1.5;resize:vertical}
+.stta:focus{outline:none;border-color:var(--acc)}
+.sthoidong{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+.sthoichu{margin-top:3px;font-size:15px;white-space:pre-wrap}
+.stchon,.stloi{padding:9px 10px;border-radius:10px;background:var(--bg3);border:1px solid var(--line);color:var(--tx);font-size:14px;min-width:0}
+.stchon{max-width:100%} .stloi{flex:1;min-width:160px}
+.sttl{margin-top:5px;color:var(--ok);font-size:14px}
+.stlink{color:var(--acc);font-weight:700;text-decoration:underline;padding:0}
+@media (max-width:719px){ .stbody{padding-left:16px} .stnut{padding-left:12px} }
+.sttrong[hidden],.stdieu[hidden]{display:none}

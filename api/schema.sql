@@ -616,3 +616,35 @@ CREATE TABLE IF NOT EXISTS checkins (
 );
 CREATE INDEX IF NOT EXISTS idx_ci_member ON checkins(member_id, at);
 CREATE INDEX IF NOT EXISTS idx_ci_day    ON checkins(day);
+
+/* Sổ tay hỏi – đáp cho nhân viên. Mỗi dòng là một "Điều" có SỐ CỐ ĐỊNH (no):
+   chủ nhắn "xem điều 4" thì điều 4 mãi là điều 4, xoá điều khác cũng không
+   dồn số. active = 0 là bản nháp, nhân viên chưa thấy. */
+CREATE TABLE IF NOT EXISTS handbook (
+  id          INTEGER PRIMARY KEY,
+  no          INTEGER NOT NULL,
+  title       TEXT    NOT NULL,
+  body        TEXT    NOT NULL DEFAULT '',
+  grp         TEXT    NOT NULL DEFAULT '',
+  active      INTEGER NOT NULL DEFAULT 1,
+  created_by  INTEGER,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_handbook_no ON handbook(no);
+
+/* Nhân viên gửi câu hỏi / góp ý ngay trong sổ tay. Chủ trả lời bằng cách chỉ
+   tới một điều (answer_no), viết thành điều mới, hoặc nhắn một câu (reply). */
+CREATE TABLE IF NOT EXISTS handbook_asks (
+  id          INTEGER PRIMARY KEY,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  text        TEXT    NOT NULL,
+  status      TEXT    NOT NULL DEFAULT 'pending',     -- pending | answered
+  answer_no   INTEGER,
+  reply       TEXT    NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  answered_at INTEGER,
+  answered_by INTEGER,
+  seen_at     INTEGER NOT NULL DEFAULT 0              -- người hỏi đã xem câu trả lời chưa
+);
+CREATE INDEX IF NOT EXISTS idx_hb_asks ON handbook_asks(status, created_at);
