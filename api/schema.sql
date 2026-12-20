@@ -648,3 +648,44 @@ CREATE TABLE IF NOT EXISTS handbook_asks (
   seen_at     INTEGER NOT NULL DEFAULT 0              -- người hỏi đã xem câu trả lời chưa
 );
 CREATE INDEX IF NOT EXISTS idx_hb_asks ON handbook_asks(status, created_at);
+
+/* Mục cha của sổ tay. Chữ cái A, B, C… KHÔNG lưu mà suy ra từ thứ tự (pos):
+   chủ đổi thứ tự mục thì chữ đổi theo. Điều con (handbook.cat_id, pos) đánh
+   số 1, 2, 3… trong mục, chỉ đếm điều đang hiện — nên mã "A3" là thứ chủ đọc
+   cho nhân viên. Cột handbook.no giữ làm khoá nội bộ cố định (câu trả lời
+   cũ, link cũ "#sotay-4" vẫn tra được). */
+CREATE TABLE IF NOT EXISTS handbook_cats (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT    NOT NULL,
+  pos         INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+);
+
+/* Sổ sửa chữa – bảo hành thiết bị: sửa gì, ngày nào, ai sửa, bảo hành tới
+   ngày nào — kèm ảnh hoá đơn / phiếu bảo hành làm bằng chứng. until là ngày
+   hết bảo hành (YYYY-MM-DD, '' = không bảo hành). */
+CREATE TABLE IF NOT EXISTS repairs (
+  id          INTEGER PRIMARY KEY,
+  device      TEXT    NOT NULL,
+  fix_date    TEXT    NOT NULL,
+  vendor      TEXT    NOT NULL DEFAULT '',
+  phone       TEXT    NOT NULL DEFAULT '',
+  work        TEXT    NOT NULL DEFAULT '',
+  cost        INTEGER NOT NULL DEFAULT 0,
+  months      INTEGER NOT NULL DEFAULT 0,
+  until       TEXT    NOT NULL DEFAULT '',
+  note        TEXT    NOT NULL DEFAULT '',
+  created_by  INTEGER,
+  created_at  INTEGER NOT NULL,
+  updated_by  INTEGER,
+  updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_repairs_until ON repairs(until);
+CREATE TABLE IF NOT EXISTS repair_photos (
+  id          INTEGER PRIMARY KEY,
+  repair_id   INTEGER NOT NULL REFERENCES repairs(id) ON DELETE CASCADE,
+  photo       TEXT    NOT NULL,
+  employee_id INTEGER,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_repair_photos ON repair_photos(repair_id);

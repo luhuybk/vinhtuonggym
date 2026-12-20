@@ -372,6 +372,10 @@ today(data, g){
     </div>
     ${data.sotay_hoi ? `<button class="item" style="width:100%;text-align:left;margin-bottom:10px;border-color:var(--acc)" data-act="tab" data-id="soTay">
       <div class="grow"><b>💬 ${data.sotay_hoi} câu hỏi / góp ý của nhân viên</b><div class="dim">bấm để trả lời trong Sổ tay</div></div><span class="dim">›</span></button>` : ''}
+    ${(data.bh_sap_het || []).length ? `<div class="card bhnhac">
+      <b>🔧 Bảo hành sắp hết — kiểm tra máy trước khi hết hạn</b>
+      <div class="list" style="margin-top:8px">${data.bh_sap_het.map(b => `<button class="item" style="width:100%;text-align:left" data-act="bhXem" data-id="${b.id}">
+        <div class="grow"><b>${esc(b.device)}</b><div class="dim">hết ngày ${esc(ngayDMY(b.until))}${b.vendor ? ' · ' + esc(b.vendor) : ''}</div></div><span class="dim">›</span></button>`).join('')}</div></div>` : ''}
     ${data.loi_moi ? `<button class="item loimoi" style="width:100%;text-align:left;margin-bottom:10px" data-act="tab" data-id="loiLog">
       <div class="grow"><b>🩺 ${data.loi_moi} lỗi mới trên app</b><div class="dim">bấm để xem — chụp gửi người sửa</div></div><span class="dim">›</span></button>` : ''}
     ${(data.review || []).length ? `<div class="card plcanh" style="display:block;padding:12px 14px">
@@ -1117,14 +1121,16 @@ loiLog(r){
 
 /* ---------------- sổ tay hỏi – đáp ---------------- */
 
-/* Mỗi "Điều" một ô bấm mở. Số điều to, cố định — chủ nhắn "xem điều 4" là
-   nhân viên tìm đúng số 4. Quản lý thấy thêm bản nháp và nút sửa. */
-soTay(d, mo, nhom){
+/* Sổ tay chia MỤC CHA (A, B, C… theo thứ tự chủ xếp) và ĐIỀU CON đánh số
+   1, 2, 3 trong mục — chủ nhắn "xem A3" là nhân viên mở mục A, điều 3.
+   Bản nháp không chiếm số (nhân viên không thấy số nhảy cóc). Chế độ "Sắp
+   xếp" cho chủ dời mục / điều lên xuống, đổi tên, xoá mục trống. */
+soTay(d, mo, nhom, xep){
   const luc = ts => { const x = new Date(ts * 1000); const p = n => String(n).padStart(2, '0'); return `${p(x.getDate())}/${p(x.getMonth() + 1)}`; };
-  /* Chữ thường giữ nguyên xuống dòng; địa chỉ web thành link bấm được. */
-  const than = t => esc(t).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
-  const dsNhom = [...new Set(d.rows.map(r => r.grp).filter(Boolean))];
-  const hien = d.rows.filter(r => !nhom || r.grp === nhom);
+  const ql = d.can_edit;
+  const cats = (d.cats || []).filter(c => ql || d.rows.some(r => r.cat_id === c.id));
+  const theoMuc = id => d.rows.filter(r => r.cat_id === id);
+  const maTheoNo = no => (d.rows.find(r => r.no === no) || {}).code || '';
   const dangHien = d.rows.filter(r => r.active);
 
   const cho = (d.asks || []).length ? `<div class="card plcanh sthoi" style="display:block">
@@ -1134,7 +1140,8 @@ soTay(d, mo, nhom){
         <div class="sthoichu">${esc(a.text)}</div>
         <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">
           <select class="stchon"><option value="0">— đã có ở điều… —</option>
-            ${dangHien.map(r => `<option value="${r.no}">Điều ${r.no} · ${esc(r.title.slice(0, 40))}</option>`).join('')}</select>
+            ${cats.map(c => { const ds = theoMuc(c.id).filter(r => r.active); return ds.length ? `<optgroup label="${esc(c.letter + ' · ' + c.name)}">${
+              ds.map(r => `<option value="${r.no}">${esc(r.code)} · ${esc(r.title.slice(0, 40))}</option>`).join('')}</optgroup>` : ''; }).join('')}</select>
           <input class="stloi" placeholder="hoặc nhắn một câu trả lời…" maxlength="600">
         </div>
         <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">
@@ -1144,86 +1151,115 @@ soTay(d, mo, nhom){
         </div></div>`).join('')}</div>` : '';
 
   const cuaToi = (d.my_asks || []).length ? `<h3 class="muc">Câu hỏi của tôi</h3>
-    <div class="list">${d.my_asks.map(a => `<div class="item" style="display:block">
+    <div class="list">${d.my_asks.map(a => { const ma = a.answer_no ? maTheoNo(a.answer_no) : ''; return `<div class="item" style="display:block">
       <div>${esc(a.text)} <span class="dim">· ${luc(a.created_at)}</span></div>
       ${a.status === 'answered'
-        ? `<div class="sttl">${a.unseen ? '<span class="badge on">mới</span> ' : ''}↳ ${a.answer_no ? `<button class="stlink" data-act="stMo" data-no="${a.answer_no}">xem Điều ${a.answer_no}</button>` : ''}${
+        ? `<div class="sttl">${a.unseen ? '<span class="badge on">mới</span> ' : ''}↳ ${ma ? `<button class="stlink" data-act="stMo" data-no="${a.answer_no}">xem điều ${esc(ma)}</button>` : ''}${
             a.reply ? ` ${esc(a.reply)}` : ''}</div>`
-        : '<div class="dim" style="margin-top:3px">đang chờ quản lý trả lời</div>'}</div>`).join('')}</div>` : '';
+        : '<div class="dim" style="margin-top:3px">đang chờ quản lý trả lời</div>'}</div>`; }).join('')}</div>` : '';
 
+  const dieu = (r, c) => xep
+    ? `<div class="stdieu stxep${r.active ? '' : ' nhap'}"><div class="stdong">
+        <span class="stso${r.code ? '' : ' nhapso'}">${r.code ? esc(r.code) : 'nháp'}</span>
+        <span class="grow sttieu">${esc(r.title)}</span>
+        <button class="stmv" data-act="stLen" data-id="${r.id}" title="Lên trên">↑</button>
+        <button class="stmv" data-act="stXuong" data-id="${r.id}" title="Xuống dưới">↓</button>
+        <button class="stmv" data-act="stSua" data-id="${r.id}" title="Sửa / chuyển mục">✎</button></div></div>`
+    : `<details class="stdieu${r.active ? '' : ' nhap'}" data-id="${r.id}" data-ma="${esc(r.code.toLowerCase())}"${mo === r.id ? ' open' : ''}
+          data-tim=" ${esc(timChu(r.code + ' ' + r.title + ' ' + r.body + ' ' + c.name))} ">
+        <summary><span class="stso${r.code ? '' : ' nhapso'}">${r.code ? esc(r.code) : 'nháp'}</span>
+          <span class="grow"><span class="sttieu">${esc(r.title)}</span>
+            ${r.new || !r.active ? `<span class="stphu">${r.new ? '<span class="pltag lv">mới</span>' : ''}${
+              r.active ? '' : '<span class="pltag canh">nháp — nhân viên chưa thấy, chưa có số</span>'}</span>` : ''}</span>
+          <span class="stmui">›</span></summary>
+        <div class="stbody">${r.body ? dsHtml(r.body) : '<span class="dim">(chưa có nội dung)</span>'}</div>
+        <div class="row stnut">
+          <span class="dim grow">cập nhật ${luc(r.updated_at)}</span>
+          ${ql ? `${r.code ? `<button class="btn ghost nho" data-act="stChep" data-id="${r.id}">📋 Chép lời nhắn</button>` : ''}
+            <button class="btn nho" data-act="stSua" data-id="${r.id}">✎ Sửa</button>` : ''}
+        </div>
+      </details>`;
+
+  const muc = c => { const ds = theoMuc(c.id); return `<section class="stmuc" data-muc="${c.id}">
+      <div class="stmuchd">${xep
+        ? `<span class="stchu">${esc(c.letter)}</span>
+           <input class="stmucten" data-id="${c.id}" value="${esc(c.name)}" maxlength="40" aria-label="Tên mục ${esc(c.letter)}">
+           <button class="stmv" data-act="stMucTen" data-id="${c.id}" title="Lưu tên mục">✓</button>
+           <button class="stmv" data-act="stMucLen" data-id="${c.id}" title="Đưa mục lên">↑</button>
+           <button class="stmv" data-act="stMucXuong" data-id="${c.id}" title="Đưa mục xuống">↓</button>
+           ${ds.length ? '' : `<button class="stmv" data-act="stMucXoa" data-id="${c.id}" title="Xoá mục trống" style="color:var(--bad)">✕</button>`}`
+        : `<span class="stchu">${esc(c.letter)}</span><b class="grow">${esc(c.name)}</b>
+           <span class="dim">${c.n} điều${ql && c.nhap ? ` · ${c.nhap} nháp` : ''}</span>`}</div>
+      ${ds.map(r => dieu(r, c)).join('') || `<div class="item"><span class="muted">Mục này chưa có điều nào.</span></div>`}
+    </section>`; };
+
+  const hienMuc = cats.filter(c => !nhom || c.id === nhom);
   return `<div class="wrap">
     <button class="lui" data-act="tab" data-id="more">‹ Thêm</button>
     <h2>📖 Sổ tay</h2>
-    <p class="dim" style="margin:2px 0 12px">Hỏi – đáp những việc hay gặp ở quán. Quản lý nhắn “xem điều 4” thì tìm số 4 ở đây.</p>
+    <p class="dim" style="margin:2px 0 12px">Hỏi – đáp những việc hay gặp ở quán. Quản lý nhắn “xem A3” thì mở mục <b>A</b>, điều số <b>3</b>.</p>
 
     ${cho}
 
-    ${d.rows.length ? `<input id="stTim" class="sttim" type="search" placeholder="🔍 Tìm trong sổ tay (gõ chữ hoặc số điều)…" autocomplete="off">
-      ${dsNhom.length > 1 ? `<div class="chips" style="margin-top:10px">
+    ${d.rows.length && !xep ? `<input id="stTim" class="sttim" type="search" placeholder="🔍 Tìm chữ, hoặc mã như A3…" autocomplete="off">` : ''}
+    ${cats.length > 1 && !xep ? `<div class="chips" style="margin-top:10px">
         <button class="chip${!nhom ? ' on' : ''}" data-act="stNhom" data-id="">Tất cả</button>
-        ${dsNhom.map(g => `<button class="chip${nhom === g ? ' on' : ''}" data-act="stNhom" data-id="${esc(g)}">${esc(g)}</button>`).join('')}</div>` : ''}` : ''}
+        ${cats.map(c => `<button class="chip${nhom === c.id ? ' on' : ''}" data-act="stNhom" data-id="${c.id}"><b>${esc(c.letter)}</b> · ${esc(c.name)}</button>`).join('')}</div>` : ''}
 
-    <div class="stds">${hien.map(r => `<details class="stdieu${r.active ? '' : ' nhap'}" data-no="${r.no}"${mo === r.no ? ' open' : ''}
-          data-tim="${esc(khongDau(r.no + ' ' + r.title + ' ' + r.body + ' ' + r.grp))}">
-        <summary><span class="stso">${r.no}</span>
-          <span class="grow"><span class="sttieu">${esc(r.title)}</span>
-            <span class="stphu">${r.grp ? `<span class="pltag">${esc(r.grp)}</span>` : ''}${
-              r.new ? '<span class="pltag lv">mới</span>' : ''}${r.active ? '' : '<span class="pltag canh">nháp — nhân viên chưa thấy</span>'}</span></span>
-          <span class="stmui">›</span></summary>
-        <div class="stbody">${than(r.body) || '<span class="dim">(chưa có nội dung)</span>'}</div>
-        <div class="row stnut">
-          <span class="dim grow">cập nhật ${luc(r.updated_at)}</span>
-          ${d.can_edit ? `<button class="btn ghost nho" data-act="stChep" data-no="${r.no}">📋 Chép lời nhắn</button>
-            <button class="btn nho" data-act="stSua" data-id="${r.id}">✎ Sửa</button>` : ''}
-        </div>
-      </details>`).join('')}
+    ${ql ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">
+      ${xep ? '<button class="btn pri nho" data-act="stXep">✓ Xong sắp xếp</button>'
+            : `<button class="btn pri nho" data-act="stThem">+ Thêm điều</button>
+               ${cats.length ? '<button class="btn nho" data-act="stXep">⇅ Sắp xếp · mục</button>' : ''}
+               ${d.rows.length ? '' : '<button class="btn nho" data-act="stMau">+ Lấy 6 điều mẫu (nháp)</button>'}`}
+    </div>` : ''}
+    ${xep ? `<p class="dim" style="margin:8px 0 0">Bấm ↑ ↓ để đổi thứ tự — <b>chữ của mục và số của điều đổi theo</b> (B thành A…), nên đổi xong nhớ báo nhân viên mã mới nếu đã từng nhắn mã cũ. Sửa tên mục rồi bấm ✓.</p>` : ''}
+
+    <div class="stds">${hienMuc.map(muc).join('')}
       <div class="item sttrong" id="stTrong" hidden><span class="muted">Không tìm thấy điều nào khớp. Gửi câu hỏi ở dưới nhé.</span></div>
-      ${d.rows.length ? '' : `<div class="card trong"><p class="muted" style="margin:0">${d.can_edit
-        ? 'Sổ tay còn trống. Thêm điều đầu tiên, hoặc lấy 6 điều mẫu soạn sẵn từ hợp đồng (dạng nháp — bạn sửa lại rồi mới cho nhân viên thấy).'
+      ${cats.length ? '' : `<div class="card trong"><p class="muted" style="margin:0">${ql
+        ? 'Sổ tay còn trống. Thêm điều đầu tiên (chọn hoặc đặt tên mục cha cho nó), hoặc lấy 6 điều mẫu soạn sẵn từ hợp đồng — dạng nháp, bạn sửa lại rồi mới cho nhân viên thấy.'
         : 'Sổ tay chưa có nội dung. Có gì thắc mắc cứ gửi câu hỏi ở dưới.'}</p></div>`}
     </div>
 
-    ${d.can_edit ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:12px">
-      <button class="btn pri nho" data-act="stThem">+ Thêm điều</button>
-      ${d.rows.length ? '' : '<button class="btn nho" data-act="stMau">+ Lấy 6 điều mẫu (nháp)</button>'}
-    </div>` : ''}
+    ${xep ? `<div class="card" style="margin-top:12px"><b>+ Thêm mục cha</b>
+      <div class="row" style="gap:8px;margin-top:8px"><input id="stMucMoiTen" class="stloi" maxlength="40" placeholder="ví dụ: Quầy & thu ngân">
+      <button class="btn pri nho" data-act="stMucThem">Thêm</button></div></div>` : ''}
 
-    ${cuaToi}
+    ${xep ? '' : cuaToi}
 
-    <h3 class="muc">Chưa thấy câu trả lời?</h3>
+    ${xep ? '' : `<h3 class="muc">Chưa thấy câu trả lời?</h3>
     <div class="card" style="margin-bottom:0">
       <textarea id="stHoiChu" class="stta" rows="3" maxlength="600" placeholder="Viết câu hỏi hoặc góp ý của bạn — quản lý trả lời và đưa vào sổ tay cho cả nhóm cùng xem."></textarea>
       <button class="btn pri nho" data-act="stHoi" style="margin-top:8px">Gửi câu hỏi / góp ý</button>
-    </div>
+    </div>`}
   </div>`;
 },
 
 soTayEdit(e, d){
   const moi = !e.id;
-  const soKe = ((d && d.rows) || []).reduce((m, r) => Math.max(m, r.no), 0) + 1;
-  const dsNhom = [...new Set(((d && d.rows) || []).map(r => r.grp).filter(Boolean))];
+  const cats = (d && d.cats) || [];
+  const chon = e.cat_id || (cats.length ? cats[0].id : 'new');
   return `<div class="wrap">
     <button class="lui" data-act="tab" data-id="soTay">‹ Sổ tay</button>
-    <h2>${moi ? 'Thêm điều mới' : 'Sửa điều ' + e.no}</h2>
+    <h2>${moi ? 'Thêm điều mới' : e.code ? 'Sửa điều ' + esc(e.code) : 'Sửa bản nháp'}</h2>
     ${e.ask_text ? `<div class="card" style="border-color:var(--acc)"><div class="dim">Trả lời câu hỏi của ${esc(e.ask_name || 'nhân viên')}:</div>${esc(e.ask_text)}</div>` : ''}
     <input type="hidden" id="stId" value="${e.id || 0}"><input type="hidden" id="stAsk" value="${e.ask_id || 0}">
+    <div class="field"><label>Mục cha</label>
+      <select id="stMuc">${cats.map(c => `<option value="${c.id}"${chon === c.id ? ' selected' : ''}>${esc(c.letter)} · ${esc(c.name)}</option>`).join('')}
+        <option value="new"${chon === 'new' ? ' selected' : ''}>+ Mục mới…</option></select>
+      <input id="stMucMoi" maxlength="40" placeholder="Tên mục mới, ví dụ: Chấm công" autocomplete="off" style="margin-top:8px"${chon === 'new' ? '' : ' hidden'}></div>
     <div class="field"><label>Câu hỏi / tiêu đề</label>
       <input id="stTen" value="${esc(e.title || '')}" maxlength="200" placeholder="ví dụ: Quên bấm Ra ca thì làm sao?" autocomplete="off"></div>
     <div class="field"><label>Trả lời</label>
-      <textarea id="stThan" class="stta" rows="10" maxlength="6000" placeholder="Viết ngắn, từng ý một dòng. Xuống dòng được giữ nguyên.">${esc(e.body || '')}</textarea></div>
-    <div class="row" style="gap:10px;flex-wrap:wrap">
-      <div class="field" style="flex:1;min-width:150px"><label>Nhóm (không bắt buộc)</label>
-        <input id="stGrp" value="${esc(e.grp || '')}" maxlength="40" list="stNhomDs" placeholder="Chấm công, Lương, Quầy…" autocomplete="off">
-        <datalist id="stNhomDs">${dsNhom.map(g => `<option value="${esc(g)}">`).join('')}</datalist></div>
-      <div class="field" style="width:130px"><label>Số điều</label>
-        <input id="stNo" type="number" min="1" value="${e.no || ''}" placeholder="tự động: ${soKe}"></div>
-    </div>
+      <textarea id="stThan" class="stta" rows="10" maxlength="6000" data-ds placeholder="Gõ “- ” hoặc “1. ” đầu dòng để tạo danh sách. Enter = mục tiếp theo, Tab = mục con.">${esc(e.body || '')}</textarea>
+      ${dsThanh('stThan')}</div>
     <label class="pick${moi || e.active ? ' on' : ''}" style="margin-bottom:12px">
       <input type="checkbox" id="stHien" ${moi || e.active ? 'checked' : ''}>
-      <div><b>Hiện cho nhân viên</b><div class="dim">Bỏ tick = bản nháp, chỉ chủ / quản lý thấy.</div></div></label>
+      <div><b>Hiện cho nhân viên</b><div class="dim">Bỏ tick = bản nháp, chỉ chủ / quản lý thấy, chưa chiếm số.</div></div></label>
     <button class="btn pri" data-act="stSave">${moi ? 'Thêm vào sổ tay' : 'Lưu'}</button>
+    <p class="dim" style="margin:8px 0 0">Điều mới đứng cuối mục. Muốn đổi vị trí: ở Sổ tay bấm <b>⇅ Sắp xếp</b>.</p>
     ${moi ? '' : `<button class="btn ghost" data-act="stXoa" data-id="${e.id}" style="margin-top:14px;color:var(--bad)">Xoá điều này</button>
-      <p class="dim" style="margin:6px 0 0">Xoá rồi thì số ${e.no} bỏ trống — các điều khác <b>không đổi số</b>, khỏi phải nhắn lại nhân viên.</p>`}
+      <p class="dim" style="margin:6px 0 0">Xoá rồi thì các điều phía sau trong cùng mục lùi lên một số.</p>`}
   </div>`;
 },
 
@@ -1576,6 +1612,7 @@ more(){
     ['debts',     '📒', 'Công nợ khách'],
     ['cards',     '🎓', 'Duyệt thẻ HSSV'],
     ['fpOld',     '🖐', 'Vân tay lấy lại (ai lấy, khôi phục)'],
+    ['baoHanh',   '🔧', 'Sửa chữa · bảo hành thiết bị'],
     ['loiLog',    '🩺', 'Lỗi máy chủ (để báo người sửa)'],
     ['goods',     '🥤', 'Hàng hoá & tồn kho'],
     ['packs',     '🎫', 'Gói tập & dịch vụ'],

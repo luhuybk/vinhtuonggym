@@ -1223,3 +1223,66 @@ table.pl.plall tfoot td.pltien{color:var(--ok);font-size:17px}
 .stlink{color:var(--acc);font-weight:700;text-decoration:underline;padding:0}
 @media (max-width:719px){ .stbody{padding-left:16px} .stnut{padding-left:12px} }
 .sttrong[hidden],.stdieu[hidden]{display:none}
+
+/* ---- sổ tay: mục cha A/B/C, điều con A1/A2 ---- */
+.stmuc{display:flex;flex-direction:column;gap:8px}
+.stmuc + .stmuc{margin-top:14px}
+.stmuc[hidden]{display:none}
+.stmuchd{display:flex;align-items:center;gap:10px;padding:4px 2px 2px}
+.stmuchd b{font-size:16px}
+.stchu{flex:none;width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;
+       background:var(--acc);color:#fff;font-weight:800;font-size:16px}
+.stmucten{flex:1;min-width:0;padding:7px 10px;border-radius:9px;background:var(--bg3);border:1px solid var(--line);color:var(--tx);font-size:15px;font-weight:600}
+.stmv{flex:none;width:34px;height:34px;border-radius:9px;background:var(--bg3);border:1px solid var(--line);color:var(--tx);font-size:15px;font-weight:700}
+.stmv:hover{border-color:var(--acc)}
+.stxep .stdong{display:flex;align-items:center;gap:8px;padding:9px 10px}
+.stxep .sttieu{font-size:14px}
+.stso.nhapso{font-size:11px;font-weight:700;background:rgba(255,184,77,.14);color:var(--warn)}
+.stdieu[open] .stso.nhapso{background:var(--warn);color:#000}
+
+/* ---- dấu đầu dòng (danhsach.js) ---- */
+.dskhoi{display:block;white-space:normal}
+.dsdong,.dsli,.dsnoi{display:block;white-space:pre-wrap}
+.dsli{display:flex;align-items:baseline;margin-left:calc(var(--lvl,0) * 1.6em + .2em)}
+.dsdau{flex:0 0 auto;min-width:1.3em;margin-right:.45em;text-align:right;color:var(--tx2);font-variant-numeric:tabular-nums}
+.dscham{color:var(--acc)}
+.dstich{color:var(--acc);font-size:1.05em}
+.dsthan{flex:1;min-width:0}
+.dsxong .dsthan{text-decoration:line-through;opacity:.6}
+.dsnoi{margin-left:calc(var(--lvl,0) * 1.6em + .2em + 1.75em)}
+.dske{display:block;height:0;border-top:1px solid var(--line);margin:8px 0}
+.dsthanh{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.dsnut{padding:5px 10px;border-radius:8px;background:var(--bg3);border:1px solid var(--line);color:var(--tx2);font-size:12.5px}
+.dsnut:hover{color:var(--tx);border-color:var(--acc)}
+
+/* ---- sửa chữa · bảo hành ---- */
+.bhdong{width:100%;text-align:left}
+.bhdong[hidden]{display:none}
+.bhtag{padding:1px 8px;border-radius:99px;font-size:11.5px;font-weight:700;line-height:1.6}
+.bhtag.con{background:rgba(61,220,151,.14);color:var(--ok)}
+.bhtag.sap{background:rgba(255,184,77,.16);color:var(--warn)}
+.bhtag.het{background:rgba(255,107,107,.14);color:var(--bad)}
+.bhtag.khong{background:var(--bg3);color:var(--tx2)}
+.bhhop{border-radius:var(--r);padding:12px 14px;margin:4px 0 12px;border:1px solid var(--line);background:var(--bg2)}
+.bhhop b{font-size:13px;letter-spacing:.4px}
+.bhhop div{margin-top:3px;font-size:15px}
+.bhhop.con{border-color:rgba(61,220,151,.45);background:rgba(61,220,151,.08)} .bhhop.con b{color:var(--ok)}
+.bhhop.sap{border-color:rgba(255,184,77,.5);background:rgba(255,184,77,.08)} .bhhop.sap b{color:var(--warn)}
+.bhhop.het{border-color:rgba(255,107,107,.45);background:rgba(255,107,107,.07)} .bhhop.het b{color:var(--bad)}
+.bhtruong{display:flex;gap:12px;padding:8px 0;border-bottom:1px dashed var(--line)}
+.bhtruong:last-child{border-bottom:0}
+.bhtruong > span{flex:0 0 110px;color:var(--tx2);font-size:13.5px;padding-top:1px}
+.bhtruong > div{flex:1;min-width:0;font-size:15px}
+.bhtruong a{color:var(--acc)}
+.bhchu{white-space:pre-wrap;word-break:break-word;line-height:1.55}
+.bhanhs{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
+.bhanhs.nho{grid-template-columns:repeat(auto-fill,minmax(90px,1fr))}
+.bhanh{margin:0;background:var(--bg2);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.bhanh img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;cursor:zoom-in;background:#000}
+.bhanh figcaption{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 6px;font-size:11.5px}
+.bhanh figcaption .stmv{width:28px;height:28px;font-size:13px}
+.bhanh.to{position:fixed;inset:0;z-index:999;border-radius:0;border:0;background:rgba(0,0,0,.92);display:flex;flex-direction:column;justify-content:center}
+.bhanh.to img{aspect-ratio:auto;object-fit:contain;max-height:90vh;cursor:zoom-out;background:transparent}
+.bhanh.to figcaption{justify-content:center;color:#ddd}
+.bhnhac{border-color:rgba(255,184,77,.45);padding:12px 14px}
+.bhnhac > b{color:var(--warn)}

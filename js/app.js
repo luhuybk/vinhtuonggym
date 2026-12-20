@@ -70,12 +70,14 @@ const App = {
     await this.render();
   },
 
-  /* Link "…/#sotay-4" (chủ chép gửi nhân viên) mở thẳng Sổ tay ở điều 4.
-     Chưa đăng nhập thì giữ nguyên dấu # để đăng nhập xong vẫn tới đúng chỗ. */
+  /* Link "…/#sotay-A3" (chủ chép gửi nhân viên) mở thẳng Sổ tay ở điều A3.
+     Link kiểu cũ "#sotay-4" (số nội bộ) vẫn mở được. Chưa đăng nhập thì giữ
+     nguyên dấu # để đăng nhập xong vẫn tới đúng chỗ. */
   tabVao(){
-    const m = /^#sotay(?:-(\d+))?$/.exec(location.hash || '');
+    const m = /^#sotay(?:-([A-Za-z]{1,2}\d{1,3}|\d+))?$/.exec(location.hash || '');
     if (!m || !API.token) return this.tabDau();
-    this.stMo = m[1] ? Number(m[1]) : null;
+    this.stDen = m[1] ? (/^\d+$/.test(m[1]) ? Number(m[1]) : m[1].toUpperCase()) : null;
+    this.stNhom = ''; this.stXep = false;
     history.replaceState(null, '', location.pathname);
     return 'soTay';
   },
@@ -199,7 +201,13 @@ const App = {
           break;
         case 'soTay': {
           this.data.soTay = await API.call('handbook_list', {mark: 1});
-          view.innerHTML = Views.soTay(this.data.soTay, this.stMo, this.stNhom);
+          /* Tới từ link / câu trả lời: mã A3 hoặc số nội bộ → điều cần mở. */
+          if (this.stDen != null){
+            const r = this.data.soTay.rows.find(x => typeof this.stDen === 'number' ? x.no === this.stDen : x.code === this.stDen);
+            this.stMo = r ? r.id : null; this.stDen = null;
+            if (!r) toast('Không thấy điều đó trong sổ tay — có thể đã đổi mã. Tìm theo tên ở ô tìm nhé.', 'warn');
+          }
+          view.innerHTML = Views.soTay(this.data.soTay, this.stMo, this.stNhom, this.stXep);
           this.wireSoTay();
           break;
         }
@@ -207,6 +215,8 @@ const App = {
           if (!API.isManager()){ this.tab = 'soTay'; return this._render(); }
           if (!this.data.soTay) this.data.soTay = await API.call('handbook_list');
           view.innerHTML = Views.soTayEdit(this.stSua || {}, this.data.soTay);
+          { const m = document.getElementById('stMuc'), o = document.getElementById('stMucMoi');
+            m.addEventListener('change', () => { o.hidden = m.value !== 'new'; if (!o.hidden) o.focus(); }); }
           break;
         }
         case 'luongToi': {
@@ -303,6 +313,9 @@ const App = {
           this.wirePayroll(); this.wireLevel();
           break;
         }
+        case 'baoHanh': case 'baoHanhXem': case 'baoHanhEdit':
+          await this.renderBaoHanh(view);
+          break;
         case 'kiosk':
           view.innerHTML = Views.kiosk();
           this.startKiosk();
@@ -426,6 +439,7 @@ const App = {
       return this.payEdit(el, act);
     if (act === 'csvPay')      return this.downloadPayCsv();
     if (act && act.startsWith('st') && act.length > 2 && act[2] === act[2].toUpperCase() && this.soTayAct(act, el) !== false) return;
+    if (act && act.startsWith('bh') && act.length > 2 && act[2] === act[2].toUpperCase() && this.bhAct && this.bhAct(act, el) !== false) return;
     if (act === 'payAll'){ this.payAll = true; return this.render(); }
     if (act === 'paySumPublish') return this.paySumPublish(el);
     if (act === 'csvPaySum')     return this.downloadPaySumCsv();
@@ -1299,21 +1313,27 @@ const App = {
 
   /* ---------------- sổ tay ---------------- */
 
-  /* Tìm ngay khi gõ (không dấu cũng ra), và cuộn tới điều đang được mở. */
+  /* Tìm ngay khi gõ (không dấu cũng ra; gõ mã "A3" thì ra đúng điều đó),
+     và cuộn tới điều đang được mở. */
   wireSoTay(){
     const tim = document.getElementById('stTim');
     if (tim) tim.addEventListener('input', () => {
-      const q = khongDau(tim.value).trim().split(/\s+/).filter(Boolean);
+      const raw = tim.value.trim().toLowerCase();
+      const q = timChu(raw).split(' ').filter(Boolean);
+      const laMa = /^[a-z]{1,2}\d{1,3}$/.test(raw);
       let thay = 0;
-      document.querySelectorAll('.stdieu').forEach(d => {
-        const khop = /^\d+$/.test(tim.value.trim()) ? d.dataset.no === tim.value.trim()
-                   : q.every(t => d.dataset.tim.includes(t));
-        d.hidden = !khop; if (khop) thay++;
+      document.querySelectorAll('.stmuc').forEach(m => {
+        let co = 0;
+        m.querySelectorAll('.stdieu').forEach(d => {
+          const khop = laMa ? d.dataset.ma === raw : q.every(t => d.dataset.tim.includes(t));
+          d.hidden = !khop; if (khop) co++;
+        });
+        m.hidden = !!raw && !co; thay += co;
       });
-      document.getElementById('stTrong').hidden = thay > 0;
+      document.getElementById('stTrong').hidden = thay > 0 || !raw;
     });
     if (this.stMo){
-      const d = document.querySelector(`.stdieu[data-no="${this.stMo}"]`);
+      const d = document.querySelector(`.stdieu[data-id="${this.stMo}"]`);
       if (d){ d.open = true; setTimeout(() => d.scrollIntoView({block: 'start', behavior: 'smooth'}), 60); }
       this.stMo = null;
     }
@@ -1322,36 +1342,66 @@ const App = {
   soTayAct(act, el){
     const tai = async (fn, loi) => { try{ await fn(); }catch(e){ if (loi) loi(); toast(e.message, 'bad'); } };
     const rows = (this.data.soTay || {}).rows || [];
+    const id = Number(el.dataset.id);
+    const doi = (lenh, data) => tai(async () => { await API.call(lenh, data); await this.render(); });
     switch (act){
-      case 'stNhom': this.stNhom = el.dataset.id || ''; return this.render();
-      case 'stMo':   this.stMo = Number(el.dataset.no); this.stNhom = ''; return this.render();
-      case 'stThem': this.stSua = {}; return this.go('soTayEdit');
-      case 'stSua':  this.stSua = rows.find(r => r.id === Number(el.dataset.id)) || {}; return this.go('soTayEdit');
+      case 'stNhom': this.stNhom = el.dataset.id ? Number(el.dataset.id) : ''; return this.render();
+      case 'stMo': {
+        const r = rows.find(x => x.no === Number(el.dataset.no));
+        this.stMo = r ? r.id : null; this.stNhom = ''; return this.render();
+      }
+      case 'stThem': this.stSua = this.stNhom ? {cat_id: this.stNhom} : {}; return this.go('soTayEdit');
+      case 'stSua':  this.stSua = rows.find(r => r.id === id) || {}; return this.go('soTayEdit');
+      case 'stXep':  this.stXep = !this.stXep; return this.render();
+      case 'stLen': case 'stXuong':
+        return doi('handbook_move', {id, dir: act === 'stLen' ? -1 : 1});
+      case 'stMucLen': case 'stMucXuong':
+        return doi('handbook_cat_move', {id, dir: act === 'stMucLen' ? -1 : 1});
+      case 'stMucTen': {
+        const o = document.querySelector(`.stmucten[data-id="${id}"]`);
+        if (!o.value.trim()) return toast('Tên mục đang trống.', 'bad');
+        return tai(async () => { await API.call('handbook_cat_save', {id, name: o.value.trim()}); toast('Đã đổi tên mục', 'ok'); await this.render(); });
+      }
+      case 'stMucThem': {
+        const o = document.getElementById('stMucMoiTen');
+        if (!o.value.trim()) return toast('Gõ tên mục mới trước.', 'bad');
+        return tai(async () => { await API.call('handbook_cat_save', {name: o.value.trim()}); toast('Đã thêm mục', 'ok'); await this.render(); });
+      }
+      case 'stMucXoa':
+        if (!this.hoiLai(el, 'Xoá?', '✕')) return;
+        return doi('handbook_cat_del', {id});
       case 'stMau':
         el.disabled = true;
         return tai(async () => { const r = await API.call('handbook_seed'); toast(`Đã thêm ${r.count} điều mẫu dạng nháp — đọc lại, sửa rồi tick “Hiện cho nhân viên”`, 'ok'); await this.render(); },
                    () => { el.disabled = false; });
       case 'stChep': {
-        const r = rows.find(x => x.no === Number(el.dataset.no));
-        const chu = `Bạn xem Sổ tay điều ${r.no}: “${r.title}” nhé. Mở app → Thêm → Sổ tay, hoặc bấm ${location.origin}${location.pathname}#sotay-${r.no}`;
+        const r = rows.find(x => x.id === id);
+        if (!r || !r.code) return;
+        const chu = `Bạn xem Sổ tay điều ${r.code}: “${r.title}” nhé. Mở app → Thêm → Sổ tay, hoặc bấm ${location.origin}${location.pathname}#sotay-${r.code}`;
         const xong = () => toast('Đã chép lời nhắn — dán vào Zalo gửi nhân viên', 'ok');
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(chu).then(xong, () => toast(chu));
         else toast(chu);
         return;
       }
       case 'stSave': {
-        const g = id => document.getElementById(id);
+        const g = k => document.getElementById(k);
+        const mucMoi = g('stMuc').value === 'new';
         const data = {id: Number(g('stId').value) || undefined, ask_id: Number(g('stAsk').value) || undefined,
-          title: g('stTen').value.trim(), body: g('stThan').value.trim(), grp: g('stGrp').value.trim(),
-          no: Number(g('stNo').value) || undefined, active: g('stHien').checked ? 1 : 0};
+          title: g('stTen').value.trim(), body: g('stThan').value.replace(/\s+$/, ''),
+          cat_id: mucMoi ? undefined : Number(g('stMuc').value), cat_new: mucMoi ? g('stMucMoi').value.trim() : undefined,
+          active: g('stHien').checked ? 1 : 0};
+        if (mucMoi && !data.cat_new) return toast('Gõ tên mục mới, hoặc chọn một mục có sẵn.', 'bad');
         if (!data.title) return toast('Chưa viết câu hỏi / tiêu đề.', 'bad');
         el.disabled = true;
-        return tai(async () => { const r = await API.call('handbook_save', data); toast(`Đã lưu điều ${r.no}`, 'ok'); this.stMo = r.no; this.stSua = null; await this.go('soTay'); },
-                   () => { el.disabled = false; });
+        return tai(async () => {
+          const r = await API.call('handbook_save', data);
+          toast(r.code ? `Đã lưu — điều ${r.code}` : 'Đã lưu bản nháp', 'ok');
+          this.stMo = r.id; this.stSua = null; this.stNhom = ''; await this.go('soTay');
+        }, () => { el.disabled = false; });
       }
       case 'stXoa':
         if (!this.hoiLai(el, 'Xoá điều này? Bấm lần nữa', 'Xoá điều này')) return;
-        return tai(async () => { await API.call('handbook_del', {id: Number(el.dataset.id)}); toast('Đã xoá', 'ok'); this.stSua = null; await this.go('soTay'); });
+        return tai(async () => { await API.call('handbook_del', {id}); toast('Đã xoá', 'ok'); this.stSua = null; await this.go('soTay'); });
       case 'stHoi': {
         const o = document.getElementById('stHoiChu');
         if (o.value.trim().length < 5) return toast('Viết rõ câu hỏi / góp ý một chút nhé.', 'bad');
@@ -1364,17 +1414,17 @@ const App = {
         const so = Number(k.querySelector('.stchon').value), loi = k.querySelector('.stloi').value.trim();
         if (!so && !loi) return toast('Chọn một điều hoặc viết câu trả lời.', 'bad');
         el.disabled = true;
-        return tai(async () => { await API.call('handbook_answer', {id: Number(el.dataset.id), answer_no: so, reply: loi}); toast('Đã trả lời', 'ok'); await this.render(); },
+        return tai(async () => { await API.call('handbook_answer', {id, answer_no: so, reply: loi}); toast('Đã trả lời', 'ok'); await this.render(); },
                    () => { el.disabled = false; });
       }
       case 'stVietMoi': {
-        const a = ((this.data.soTay || {}).asks || []).find(x => x.id === Number(el.dataset.id)) || {};
+        const a = ((this.data.soTay || {}).asks || []).find(x => x.id === id) || {};
         this.stSua = {title: a.text || '', ask_id: a.id, ask_text: a.text, ask_name: a.name};
         return this.go('soTayEdit');
       }
       case 'stHoiXoa':
         if (!this.hoiLai(el, 'Xoá câu này? Bấm lần nữa', 'Xoá')) return;
-        return tai(async () => { await API.call('handbook_answer', {id: Number(el.dataset.id), del: 1}); await this.render(); });
+        return tai(async () => { await API.call('handbook_answer', {id, del: 1}); await this.render(); });
     }
     return false;
   },

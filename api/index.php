@@ -631,7 +631,8 @@ case 'today': {
               'claim' => $r['out_claim'] !== null ? date('H:i', (int)$r['out_claim']) : null,
               'claim_hours' => $r['out_claim'] !== null ? round(((int)$r['out_claim'] - (int)$r['clock_in_at']) / 3600, 2) : null];
   out(['ok' => true, 'date' => $date, 'rows' => $rows, 'review' => $xem, 'loi_moi' => shLoiMoi((int)$u['id']),
-       'sotay_hoi' => (int)db()->query("SELECT COUNT(*) FROM handbook_asks WHERE status = 'pending'")->fetchColumn()]);
+       'sotay_hoi' => (int)db()->query("SELECT COUNT(*) FROM handbook_asks WHERE status = 'pending'")->fetchColumn(),
+       'bh_sap_het' => shBaoHanhSapHet()]);
 }
 
 /* Bảng công cả quán trong tháng, gom theo người — số để trả lương.
@@ -1507,11 +1508,10 @@ case 'handbook_list': {
   $ql  = in_array($u['role'], ['manager', 'owner'], true);
   $uid = (int)$u['id'];
   $moc = (int)shSetting('sotay_seen_' . $uid, '0');
-  $rows = [];
-  foreach (db()->query('SELECT * FROM handbook' . ($ql ? '' : ' WHERE active = 1') . ' ORDER BY no')->fetchAll() as $r)
-    $rows[] = ['id' => (int)$r['id'], 'no' => (int)$r['no'], 'title' => $r['title'], 'body' => $r['body'], 'grp' => $r['grp'],
-               'active' => (int)$r['active'], 'updated_at' => (int)$r['updated_at'],
-               'new' => (int)$r['active'] && (int)$r['updated_at'] > $moc];
+  shSoTayChiaMuc();
+  [$cats, $rows] = shSoTayCay($ql);
+  foreach ($rows as &$r) $r['new'] = $r['active'] && $r['updated_at'] > $moc;
+  unset($r);
   $sua = function ($a) {
     return ['id' => (int)$a['id'], 'text' => $a['text'], 'status' => $a['status'], 'name' => $a['name'] ?? null,
             'answer_no' => $a['answer_no'] !== null ? (int)$a['answer_no'] : null, 'reply' => $a['reply'],
@@ -1528,17 +1528,17 @@ case 'handbook_list': {
     db()->prepare("UPDATE handbook_asks SET seen_at = ? WHERE employee_id = ? AND status = 'answered' AND seen_at = 0")
         ->execute([time(), $uid]);
   }
-  out(['ok' => true, 'rows' => $rows, 'my_asks' => $cuaToi, 'asks' => $cho, 'can_edit' => $ql]);
+  out(['ok' => true, 'cats' => $cats, 'rows' => $rows, 'my_asks' => $cuaToi, 'asks' => $cho, 'can_edit' => $ql]);
 }
 
 case 'handbook_save': {
   $u  = shRequireManager();
+  shSoTayChiaMuc();
   $id = (int)inp('id', 0);
   /* Chỉ nhận chữ — gửi mảng lên thì coi như bỏ trống, không thành "Array". */
   $chu  = function ($k) { $v = inp($k, ''); return is_scalar($v) ? trim((string)$v) : ''; };
   $ten  = mb_substr($chu('title'), 0, 200);
-  $than = mb_substr($chu('body'), 0, 6000);
-  $nhom = mb_substr($chu('grp'), 0, 40);
+  $than = mb_substr(rtrim($chu('body')), 0, 6000);
   $hien = inp('active') === null ? 1 : (int)(bool)inp('active');
   if ($ten === '') out(['ok' => false, 'error' => 'Chưa viết câu hỏi / tiêu đề.'], 400);
   $cu = null;
@@ -1548,24 +1548,34 @@ case 'handbook_save': {
     $cu = $st->fetch();
     if (!$cu) out(['ok' => false, 'error' => 'Điều này không còn nữa.'], 404);
   }
-  /* Số điều: để trống thì lấy số kế tiếp. Số là thứ chủ đọc cho nhân viên
-     nên phải duy nhất và không tự đổi. */
-  $so = (int)inp('no', 0);
-  if ($so <= 0) $so = $cu ? (int)$cu['no'] : (int)db()->query('SELECT COALESCE(MAX(no), 0) + 1 FROM handbook')->fetchColumn();
-  $st = db()->prepare('SELECT title FROM handbook WHERE no = ? AND id <> ?');
-  $st->execute([$so, $id]);
-  if ($trung = $st->fetchColumn())
-    out(['ok' => false, 'error' => "Số điều $so đã dùng cho “{$trung}”. Chọn số khác."], 409);
+  /* Mục cha: chọn mục có sẵn, hoặc gõ tên mục mới. */
+  $mucMoi = mb_substr($chu('cat_new'), 0, 40);
+  if ($mucMoi !== '') $cid = shSoTayMucTheoTen($mucMoi);
+  else {
+    $cid = (int)inp('cat_id', 0);
+    $st = db()->prepare('SELECT 1 FROM handbook_cats WHERE id = ?');
+    $st->execute([$cid]);
+    if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Chọn mục cho điều này.'], 400);
+  }
+  /* Điều mới, hoặc chuyển sang mục khác → đứng cuối mục đó. */
+  $cuoi = function () use ($cid) {
+    $st = db()->prepare('SELECT COALESCE(MAX(pos), -1) + 1 FROM handbook WHERE cat_id = ?');
+    $st->execute([$cid]);
+    return (int)$st->fetchColumn();
+  };
   $now = time();
   if ($cu) {
     /* Chỉ khi nội dung đổi (hoặc vừa cho hiện) mới tính là "mới" với nhân
-       viên — sửa nhóm hay đổi số thì không làm phiền ai. */
+       viên — đổi mục hay thứ tự thì không làm phiền ai. */
     $doi = $ten !== $cu['title'] || $than !== $cu['body'] || ($hien && !(int)$cu['active']);
-    db()->prepare('UPDATE handbook SET no = ?, title = ?, body = ?, grp = ?, active = ?, updated_at = ? WHERE id = ?')
-        ->execute([$so, $ten, $than, $nhom, $hien, $doi ? $now : (int)$cu['updated_at'], $id]);
+    $pos = (int)$cu['cat_id'] === $cid ? (int)$cu['pos'] : $cuoi();
+    db()->prepare('UPDATE handbook SET title = ?, body = ?, cat_id = ?, pos = ?, active = ?, updated_at = ? WHERE id = ?')
+        ->execute([$ten, $than, $cid, $pos, $hien, $doi ? $now : (int)$cu['updated_at'], $id]);
+    $so = (int)$cu['no'];
   } else {
-    db()->prepare('INSERT INTO handbook (no, title, body, grp, active, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)')
-        ->execute([$so, $ten, $than, $nhom, $hien, (int)$u['id'], $now, $now]);
+    $so = (int)db()->query('SELECT COALESCE(MAX(no), 0) + 1 FROM handbook')->fetchColumn();
+    db()->prepare('INSERT INTO handbook (no, title, body, grp, cat_id, pos, active, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+        ->execute([$so, $ten, $than, '', $cid, $cuoi(), $hien, (int)$u['id'], $now, $now]);
     $id = (int)db()->lastInsertId();
   }
   /* Viết điều này để trả lời một câu hỏi đang chờ → đóng luôn câu hỏi đó. */
@@ -1573,8 +1583,60 @@ case 'handbook_save': {
   if ($hoi > 0)
     db()->prepare("UPDATE handbook_asks SET status = 'answered', answer_no = ?, answered_at = ?, answered_by = ?, seen_at = 0 WHERE id = ?")
         ->execute([$so, $now, (int)$u['id'], $hoi]);
-  shAudit((int)$u['id'], 'handbook_save', "điều $so: $ten");
-  out(['ok' => true, 'id' => $id, 'no' => $so]);
+  $ma = shSoTayMa($id);
+  shAudit((int)$u['id'], 'handbook_save', ($ma !== '' ? "điều $ma" : 'nháp') . ": $ten");
+  out(['ok' => true, 'id' => $id, 'no' => $so, 'code' => $ma]);
+}
+
+/* Đổi thứ tự một điều trong mục (dir = -1 lên, 1 xuống). Mã các điều trong
+   mục đổi theo — chủ chủ động bấm nên chủ biết. */
+case 'handbook_move': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT cat_id FROM handbook WHERE id = ?');
+  $st->execute([$id]);
+  $cid = $st->fetchColumn();
+  if ($cid === false) out(['ok' => false, 'error' => 'Điều này không còn nữa.'], 404);
+  $st = db()->prepare('SELECT id FROM handbook WHERE cat_id = ? ORDER BY pos, id');
+  $st->execute([(int)$cid]);
+  shDoiThuTu('handbook', array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN)), $id, (int)inp('dir', 0));
+  out(['ok' => true, 'code' => shSoTayMa($id)]);
+}
+
+/* Mục cha: thêm / đổi tên (id = 0 là thêm). */
+case 'handbook_cat_save': {
+  $u   = shRequireManager();
+  $id  = (int)inp('id', 0);
+  $ten = is_scalar(inp('name', '')) ? mb_substr(trim((string)inp('name', '')), 0, 40) : '';
+  if ($ten === '') out(['ok' => false, 'error' => 'Chưa có tên mục.'], 400);
+  if ($id > 0) {
+    db()->prepare('UPDATE handbook_cats SET name = ? WHERE id = ?')->execute([$ten, $id]);
+  } else {
+    $id = shSoTayMucTheoTen($ten);
+  }
+  shAudit((int)$u['id'], 'handbook_cat_save', $ten);
+  out(['ok' => true, 'id' => $id]);
+}
+
+case 'handbook_cat_move': {
+  $u = shRequireManager();
+  $ids = array_map('intval', db()->query('SELECT id FROM handbook_cats ORDER BY pos, id')->fetchAll(PDO::FETCH_COLUMN));
+  shDoiThuTu('handbook_cats', $ids, (int)inp('id', 0), (int)inp('dir', 0));
+  out(['ok' => true]);
+}
+
+/* Xoá mục: chỉ khi đã trống — điều bên trong phải chuyển đi hoặc xoá trước,
+   không thì mất cả loạt điều mà không ai để ý. */
+case 'handbook_cat_del': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT COUNT(*) FROM handbook WHERE cat_id = ?');
+  $st->execute([$id]);
+  if ((int)$st->fetchColumn() > 0)
+    out(['ok' => false, 'error' => 'Mục này còn điều bên trong — chuyển các điều sang mục khác (Sửa → Mục) hoặc xoá trước.'], 409);
+  db()->prepare('DELETE FROM handbook_cats WHERE id = ?')->execute([$id]);
+  shAudit((int)$u['id'], 'handbook_cat_del', "mục #$id");
+  out(['ok' => true]);
 }
 
 case 'handbook_del': {
@@ -1584,8 +1646,9 @@ case 'handbook_del': {
   $st->execute([$id]);
   $r = $st->fetch();
   if (!$r) out(['ok' => false, 'error' => 'Điều này không còn nữa.'], 404);
+  $ma = shSoTayMa($id);
   db()->prepare('DELETE FROM handbook WHERE id = ?')->execute([$id]);
-  shAudit((int)$u['id'], 'handbook_del', "điều {$r['no']}: {$r['title']}");
+  shAudit((int)$u['id'], 'handbook_del', ($ma !== '' ? "điều $ma" : 'nháp') . ": {$r['title']}");
   out(['ok' => true]);
 }
 
@@ -1618,7 +1681,7 @@ case 'handbook_answer': {
   if ($so > 0) {
     $st = db()->prepare('SELECT 1 FROM handbook WHERE no = ? AND active = 1');
     $st->execute([$so]);
-    if (!$st->fetchColumn()) out(['ok' => false, 'error' => "Chưa có điều $so đang hiện cho nhân viên."], 400);
+    if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Điều đó chưa hiện cho nhân viên.'], 400);
   }
   if ($so <= 0 && $loi === '') out(['ok' => false, 'error' => 'Chọn một điều hoặc viết câu trả lời.'], 400);
   db()->prepare("UPDATE handbook_asks SET status = 'answered', answer_no = ?, reply = ?, answered_at = ?, answered_by = ?, seen_at = 0 WHERE id = ?")
@@ -1638,26 +1701,137 @@ case 'handbook_seed': {
   $k = function ($v) { return number_format($v * 1000, 0, ',', '.') . 'đ'; };
   $lv = [];
   foreach ($bac as $i => $b)
-    $lv[] = "• Level $i — " . ($b['m'] ? "đủ {$b['m']} tháng chính thức" : 'tháng đầu chính thức') . ': thâm niên +' . $k($b['tn']) . '/giờ, chuyên cần ' . $k($b['cc']) . '/tháng';
+    $lv[] = "  • Level $i — " . ($b['m'] ? "đủ {$b['m']} tháng chính thức" : 'tháng đầu chính thức') . ': thâm niên +' . $k($b['tn']) . '/giờ, chuyên cần ' . $k($b['cc']) . '/tháng';
   $mau = [
     ['Chấm công', 'Quên bấm RA CA thì làm sao?',
-     "Quá " . SH_MAX_SHIFT_HOURS . " tiếng không bấm Ra ca, máy tự đóng ca đó với 0 giờ công.\n\nLần sau mở app, bạn sẽ thấy khung vàng “Bạn quên chấm ra”:\n1. Điền giờ bạn về thật hôm đó.\n2. Bấm “Báo giờ về”.\n3. Quản lý duyệt là công được tính lại.\n\nKhông cần nhắn riêng. Nhớ bấm RA CA trước khi về."],
+     "Quá " . SH_MAX_SHIFT_HOURS . " tiếng không bấm Ra ca, máy tự đóng ca đó với 0 giờ công.\n\nLần sau mở app, bạn sẽ thấy khung vàng “Bạn quên chấm ra”:\n  1. Điền giờ bạn về thật hôm đó.\n  2. Bấm “Báo giờ về”.\n  3. Quản lý duyệt là công được tính lại.\n\nKhông cần nhắn riêng. Nhớ bấm RA CA trước khi về."],
     ['Chấm công', 'Vào ca trễ mấy phút thì bị tính là đi trễ?',
-     "App so giờ bạn bấm VÀO CA với giờ bắt đầu ca.\n• Bấm muộn trong {$cc['du']} phút đầu: chưa tính trễ.\n• Muộn hơn: tính 1 lần trễ.\n\nTheo hợp đồng nên có mặt trước giờ ca 10 phút để nhận bàn giao."],
-    ['Lương', 'Thưởng chuyên cần tính thế nào?',
-     "Mỗi tháng đạt đủ các điều kiện sau thì có thưởng chuyên cần:\n• Làm đủ các ca đã được xếp, tối thiểu {$cc['buoi']} buổi/tháng (làm từ nửa ca trở lên mới tính 1 buổi).\n• Không vắng ca nào đã xếp.\n• Đi trễ không quá {$cc['tre']} lần, mỗi lần không quá {$cc['phut']} phút.\n• Không nghỉ đột xuất (báo nghỉ dưới 24 giờ).\n\nThiếu một điều kiện là tháng đó không đạt. Mức thưởng theo Level — xem điều về Level."],
-    ['Lương', 'Level và thâm niên tính thế nào?',
+     "App so giờ bạn bấm VÀO CA với giờ bắt đầu ca.\n  • Bấm muộn trong {$cc['du']} phút đầu: chưa tính trễ.\n  • Muộn hơn: tính 1 lần trễ.\n\nTheo hợp đồng nên có mặt trước giờ ca 10 phút để nhận bàn giao."],
+    ['Lương & thưởng', 'Thưởng chuyên cần tính thế nào?',
+     "Mỗi tháng đạt đủ các điều kiện sau thì có thưởng chuyên cần:\n  • Làm đủ các ca đã được xếp, tối thiểu {$cc['buoi']} buổi/tháng (làm từ nửa ca trở lên mới tính 1 buổi).\n  • Không vắng ca nào đã xếp.\n  • Đi trễ không quá {$cc['tre']} lần, mỗi lần không quá {$cc['phut']} phút.\n  • Không nghỉ đột xuất (báo nghỉ dưới 24 giờ).\n\nThiếu một điều kiện là tháng đó không đạt. Mức thưởng theo Level — xem điều Level và thâm niên ở cùng mục."],
+    ['Lương & thưởng', 'Level và thâm niên tính thế nào?',
      "Level tính theo thời gian làm chính thức (không tính giai đoạn đào tạo), kèm đánh giá đạt:\n" . implode("\n", $lv) . "\n\nThâm niên = số giờ làm × mức của Level. Bảng lương tự tính, bạn xem ở Thêm → Lương của tôi."],
     ['Ca làm', 'Đăng ký ca tuần sau khi nào? Mỗi tuần làm mấy buổi?',
-     "• Đăng ký buổi rảnh của tuần kế tiếp trên app (mục Lịch trực) trước 19:00 thứ Bảy.\n• Mỗi người được xếp khoảng {$min}–{$max} buổi/tuần, tối thiểu {$cc['buoi']} buổi/tháng.\n• Ca đã được xếp và chốt là ca cam kết."],
+     "  • Đăng ký buổi rảnh của tuần kế tiếp trên app (mục Lịch trực) trước 19:00 thứ Bảy.\n  • Mỗi người được xếp khoảng {$min}–{$max} buổi/tuần, tối thiểu {$cc['buoi']} buổi/tháng.\n  • Ca đã được xếp và chốt là ca cam kết."],
     ['Ca làm', 'Muốn đổi ca hoặc nhờ người trực hộ thì sao?',
-     "• Báo quản lý xác nhận trước ít nhất 24 giờ.\n• Tối đa 2 lần/tháng.\n• Người trực hộ đi trễ, bỏ ca hoặc làm sai thì người nhờ cũng mất chuyên cần tháng đó."],
+     "  • Báo quản lý xác nhận trước ít nhất 24 giờ.\n  • Tối đa 2 lần/tháng.\n  • Người trực hộ đi trễ, bỏ ca hoặc làm sai thì người nhờ cũng mất chuyên cần tháng đó."],
   ];
-  $ins = db()->prepare('INSERT INTO handbook (no, title, body, grp, active, created_by, created_at, updated_at) VALUES (?,?,?,?,0,?,?,?)');
+  $ins = db()->prepare('INSERT INTO handbook (no, title, body, grp, cat_id, pos, active, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,0,?,?,?)');
   $now = time();
-  foreach ($mau as $i => $m) $ins->execute([$i + 1, $m[1], $m[2], $m[0], (int)$u['id'], $now, $now]);
+  $so = (int)db()->query('SELECT COALESCE(MAX(no), 0) FROM handbook')->fetchColumn();
+  foreach ($mau as $i => $m) $ins->execute([$so + $i + 1, $m[1], $m[2], '', shSoTayMucTheoTen($m[0]), $i, (int)$u['id'], $now, $now]);
   shAudit((int)$u['id'], 'handbook_seed', count($mau) . ' điều mẫu (nháp)');
   out(['ok' => true, 'count' => count($mau)]);
+}
+
+/* ===== sửa chữa – bảo hành thiết bị ===== */
+
+/* Danh sách cho chủ / quản lý: mới sửa trước. Ảnh không gửi kèm (nặng), chỉ đếm. */
+case 'repair_list': {
+  shRequireManager();
+  $rows = db()->query("SELECT r.*, (SELECT COUNT(*) FROM repair_photos p WHERE p.repair_id = r.id) photos,
+                              c.name created_name, e.name updated_name
+                         FROM repairs r LEFT JOIN employees c ON c.id = r.created_by LEFT JOIN employees e ON e.id = r.updated_by
+                        ORDER BY r.fix_date DESC, r.id DESC")->fetchAll();
+  out(['ok' => true, 'rows' => array_map('shBaoHanhDong', $rows), 'today' => date('Y-m-d')]);
+}
+
+case 'repair_get': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare("SELECT r.*, 0 photos, c.name created_name, e.name updated_name
+                         FROM repairs r LEFT JOIN employees c ON c.id = r.created_by LEFT JOIN employees e ON e.id = r.updated_by WHERE r.id = ?");
+  $st->execute([$id]);
+  $r = $st->fetch();
+  if (!$r) out(['ok' => false, 'error' => 'Không còn mục sửa chữa này.'], 404);
+  $st = db()->prepare('SELECT p.id, p.photo, p.created_at, p.employee_id, e.name FROM repair_photos p LEFT JOIN employees e ON e.id = p.employee_id WHERE p.repair_id = ? ORDER BY p.id');
+  $st->execute([$id]);
+  $ph = array_map(function ($p) use ($u) {
+    return ['id' => (int)$p['id'], 'photo' => $p['photo'], 'at' => (int)$p['created_at'], 'name' => $p['name'], 'can_del' => shXoaAnhSuaDuoc($u, $p)];
+  }, $st->fetchAll());
+  $row = shBaoHanhDong($r);
+  $row['photos'] = count($ph);
+  out(['ok' => true, 'row' => $row, 'photos' => $ph, 'today' => date('Y-m-d')]);
+}
+
+case 'repair_save': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $chu = function ($k, $n) { $v = inp($k, ''); return is_scalar($v) ? mb_substr(trim((string)$v), 0, $n) : ''; };
+  $may  = $chu('device', 120);
+  $ngay = $chu('fix_date', 10);
+  if ($may === '') out(['ok' => false, 'error' => 'Chưa ghi thiết bị nào được sửa.'], 400);
+  if (!shNgayHopLe($ngay)) out(['ok' => false, 'error' => 'Ngày sửa chưa đúng.'], 400);
+  $thang = max(0, min(120, (int)inp('months', 0)));
+  $han   = $chu('until', 10);
+  if ($han === '' && $thang > 0) $han = shCongThang($ngay, $thang);
+  if ($han !== '' && !shNgayHopLe($han)) out(['ok' => false, 'error' => 'Ngày hết bảo hành chưa đúng.'], 400);
+  if ($han !== '' && $han < $ngay) out(['ok' => false, 'error' => 'Ngày hết bảo hành đang trước ngày sửa.'], 400);
+  $v = [$may, $ngay, $chu('vendor', 120), $chu('phone', 30), rtrim($chu('work', 4000)), max(0, (int)inp('cost', 0)),
+        $thang, $han, rtrim($chu('note', 4000))];
+  $now = time();
+  if ($id > 0) {
+    $st = db()->prepare('SELECT 1 FROM repairs WHERE id = ?');
+    $st->execute([$id]);
+    if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Không còn mục sửa chữa này.'], 404);
+    db()->prepare('UPDATE repairs SET device = ?, fix_date = ?, vendor = ?, phone = ?, work = ?, cost = ?, months = ?, until = ?, note = ?,
+                   updated_by = ?, updated_at = ? WHERE id = ?')->execute(array_merge($v, [(int)$u['id'], $now, $id]));
+  } else {
+    db()->prepare('INSERT INTO repairs (device, fix_date, vendor, phone, work, cost, months, until, note, created_by, created_at, updated_by, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')->execute(array_merge($v, [(int)$u['id'], $now, (int)$u['id'], $now]));
+    $id = (int)db()->lastInsertId();
+  }
+  /* Nhật ký thao tác giữ lại từng lần ghi / sửa — sau này cãi nhau thì có dấu vết. */
+  shAudit((int)$u['id'], 'repair_save', "#$id $may · sửa $ngay" . ($han !== '' ? " · BH tới $han" : ' · không BH'));
+  out(['ok' => true, 'id' => $id, 'until' => $han]);
+}
+
+/* Ảnh hoá đơn / phiếu bảo hành / máy sau khi sửa — app đã thu nhỏ sẵn. */
+case 'repair_photo_add': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $a  = is_string(inp('photo')) ? inp('photo') : '';
+  $st = db()->prepare('SELECT COUNT(*) FROM repair_photos WHERE repair_id = ?');
+  $st->execute([$id]);
+  $co = (int)$st->fetchColumn();
+  $st = db()->prepare('SELECT 1 FROM repairs WHERE id = ?');
+  $st->execute([$id]);
+  if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Không còn mục sửa chữa này.'], 404);
+  if ($co >= 10) out(['ok' => false, 'error' => 'Mỗi lần sửa giữ tối đa 10 ảnh.'], 400);
+  if (strlen($a) > 1500000 || !preg_match('#^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$#', $a))
+    out(['ok' => false, 'error' => 'Ảnh không đọc được — chụp lại thử.'], 400);
+  db()->prepare('INSERT INTO repair_photos (repair_id, photo, employee_id, created_at) VALUES (?,?,?,?)')->execute([$id, $a, (int)$u['id'], time()]);
+  out(['ok' => true, 'id' => (int)db()->lastInsertId()]);
+}
+
+case 'repair_photo_del': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT repair_id, employee_id, created_at FROM repair_photos WHERE id = ?');
+  $st->execute([$id]);
+  $p = $st->fetch();
+  if (!$p) out(['ok' => false, 'error' => 'Ảnh này không còn.'], 404);
+  if (!shXoaAnhSuaDuoc($u, $p))
+    out(['ok' => false, 'error' => 'Ảnh đã lưu làm bằng chứng — chỉ chủ quán xoá được.'], 403);
+  $rid = (int)$p['repair_id'];
+  db()->prepare('DELETE FROM repair_photos WHERE id = ?')->execute([$id]);
+  shAudit((int)$u['id'], 'repair_photo_del', "sửa chữa #$rid, ảnh #$id");
+  out(['ok' => true]);
+}
+
+/* Xoá hẳn một lần sửa: chỉ chủ — đây là sổ làm bằng chứng. */
+case 'repair_del': {
+  $u = shRequireManager();
+  if ($u['role'] !== 'owner') out(['ok' => false, 'error' => 'Chỉ chủ quán xoá được — quản lý sửa lại nội dung là đủ.'], 403);
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT device, fix_date FROM repairs WHERE id = ?');
+  $st->execute([$id]);
+  $r = $st->fetch();
+  if (!$r) out(['ok' => false, 'error' => 'Không còn mục sửa chữa này.'], 404);
+  db()->prepare('DELETE FROM repair_photos WHERE repair_id = ?')->execute([$id]);
+  db()->prepare('DELETE FROM repairs WHERE id = ?')->execute([$id]);
+  shAudit((int)$u['id'], 'repair_del', "#$id {$r['device']} · sửa {$r['fix_date']}");
+  out(['ok' => true]);
 }
 
 /* ===== bảng lương ===== */
@@ -2738,6 +2912,122 @@ function shSoTayMoi(int $uid): array {
   $st = db()->prepare("SELECT COUNT(*) FROM handbook_asks WHERE employee_id = ? AND status = 'answered' AND seen_at = 0");
   $st->execute([$uid]);
   return ['moi' => $moi, 'tra_loi' => (int)$st->fetchColumn()];
+}
+
+/* Một dòng sửa chữa gửi về app. */
+function shBaoHanhDong(array $r): array {
+  return ['id' => (int)$r['id'], 'device' => $r['device'], 'fix_date' => $r['fix_date'], 'vendor' => $r['vendor'], 'phone' => $r['phone'],
+          'work' => $r['work'], 'cost' => (int)$r['cost'], 'months' => (int)$r['months'], 'until' => $r['until'], 'note' => $r['note'],
+          'photos' => (int)$r['photos'], 'created_at' => (int)$r['created_at'], 'created_name' => $r['created_name'],
+          'updated_at' => (int)$r['updated_at'], 'updated_name' => $r['updated_name']];
+}
+
+function shNgayHopLe(string $d): bool {
+  if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $d, $m)) return false;
+  return checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
+}
+
+/* Cộng tháng kiểu bảo hành: 11/12/2026 + 12 tháng = 11/12/2027. Ngày không
+   có trong tháng đích (31/01 + 1 tháng) thì lấy ngày cuối tháng đó. */
+function shCongThang(string $d, int $n): string {
+  [$y, $m, $dd] = array_map('intval', explode('-', $d));
+  $m += $n;
+  $y += intdiv($m - 1, 12);
+  $m = ($m - 1) % 12 + 1;
+  $dd = min($dd, (int)date('t', mktime(0, 0, 0, $m, 1, $y)));
+  return sprintf('%04d-%02d-%02d', $y, $m, $dd);
+}
+
+/* Ảnh hoá đơn / phiếu bảo hành là bằng chứng: chủ xoá được mọi ảnh; quản
+   lý chỉ xoá ảnh chính mình vừa thêm trong 24 giờ (chọn nhầm ảnh thì sửa). */
+function shXoaAnhSuaDuoc(array $u, array $p): bool {
+  if ($u['role'] === 'owner') return true;
+  return (int)$p['employee_id'] === (int)$u['id'] && (int)$p['created_at'] > time() - 86400;
+}
+
+/* Bảo hành sắp hết trong 30 ngày tới — nhắc chủ kiểm máy trước khi hết. */
+function shBaoHanhSapHet(): array {
+  $st = db()->prepare("SELECT id, device, until, vendor FROM repairs WHERE until <> '' AND until >= ? AND until <= ? ORDER BY until LIMIT 5");
+  $st->execute([date('Y-m-d'), date('Y-m-d', strtotime('+30 days'))]);
+  return array_map(function ($r) { return ['id' => (int)$r['id'], 'device' => $r['device'], 'until' => $r['until'], 'vendor' => $r['vendor']]; }, $st->fetchAll());
+}
+
+/* Chữ của mục thứ i: 0 → A … 25 → Z, 26 → AA… */
+function shChuMuc(int $i): string {
+  $s = '';
+  for ($i++; $i > 0; $i = intdiv($i, 26)) { $i--; $s = chr(65 + $i % 26) . $s; }
+  return $s;
+}
+
+/* Tìm mục theo tên (không phân biệt hoa thường), chưa có thì thêm vào cuối. */
+function shSoTayMucTheoTen(string $ten): int {
+  $st = db()->prepare('SELECT id FROM handbook_cats WHERE name = ? COLLATE NOCASE ORDER BY id LIMIT 1');
+  $st->execute([$ten]);
+  if ($id = (int)$st->fetchColumn()) return $id;
+  $pos = (int)db()->query('SELECT COALESCE(MAX(pos), -1) + 1 FROM handbook_cats')->fetchColumn();
+  db()->prepare('INSERT INTO handbook_cats (name, pos, created_at) VALUES (?,?,?)')->execute([$ten, $pos, time()]);
+  return (int)db()->lastInsertId();
+}
+
+/* Sổ tay từ trước khi có mục cha: gom theo "nhóm" cũ thành mục (không nhóm
+   → "Chung"), giữ đúng thứ tự số điều cũ. Chỉ chạy khi còn điều chưa có mục. */
+function shSoTayChiaMuc(): void {
+  $pdo = db();
+  if (!$pdo->query('SELECT 1 FROM handbook WHERE cat_id = 0 LIMIT 1')->fetchColumn()) return;
+  $pdo->beginTransaction();
+  foreach ($pdo->query('SELECT grp, MIN(no) m FROM handbook WHERE cat_id = 0 GROUP BY grp ORDER BY m')->fetchAll() as $g) {
+    $cid = shSoTayMucTheoTen(trim($g['grp']) !== '' ? trim($g['grp']) : 'Chung');
+    $pdo->prepare('UPDATE handbook SET cat_id = ?, pos = no WHERE cat_id = 0 AND grp = ?')->execute([$cid, $g['grp']]);
+  }
+  $pdo->commit();
+}
+
+/* Cây sổ tay: các mục (chữ A, B… theo thứ tự) và các điều (mã A1, A2…).
+   Chỉ điều ĐANG HIỆN mới chiếm số — nhân viên không bao giờ thấy số nhảy cóc
+   vì một bản nháp; bản nháp có mã rỗng. Điều xếp theo mục rồi theo pos. */
+function shSoTayCay(bool $ql): array {
+  $cats = []; $thu = [];
+  foreach (db()->query('SELECT * FROM handbook_cats ORDER BY pos, id')->fetchAll() as $i => $c) {
+    $cats[(int)$c['id']] = ['id' => (int)$c['id'], 'name' => $c['name'], 'letter' => shChuMuc($i), 'n' => 0, 'nhap' => 0];
+    $thu[(int)$c['id']] = $i;
+  }
+  $rows = [];
+  foreach (db()->query('SELECT * FROM handbook ORDER BY pos, id')->fetchAll() as $r) {
+    $cid = (int)$r['cat_id'];
+    if (!isset($cats[$cid])) continue;
+    $hien = (int)$r['active'];
+    if (!$hien && !$ql) continue;
+    $ma = '';
+    if ($hien) { $cats[$cid]['n']++; $ma = $cats[$cid]['letter'] . $cats[$cid]['n']; }
+    else $cats[$cid]['nhap']++;
+    $rows[] = ['id' => (int)$r['id'], 'no' => (int)$r['no'], 'code' => $ma, 'cat_id' => $cid, 'title' => $r['title'], 'body' => $r['body'],
+               'active' => $hien, 'updated_at' => (int)$r['updated_at'], '_k' => [$thu[$cid], (int)$r['pos'], (int)$r['id']]];
+  }
+  usort($rows, function ($a, $b) { return $a['_k'] <=> $b['_k']; });
+  foreach ($rows as &$r) unset($r['_k']);
+  unset($r);
+  return [array_values($cats), $rows];
+}
+
+/* Mã hiện tại (A3) của một điều; '' nếu là nháp. */
+function shSoTayMa(int $id): string {
+  foreach (shSoTayCay(true)[1] as $r) if ($r['id'] === $id) return $r['code'];
+  return '';
+}
+
+/* Dời một dòng lên / xuống một bậc trong danh sách $ids (đã xếp đúng thứ tự):
+   đánh lại pos 0, 1, 2… cho liền rồi đổi chỗ với dòng bên cạnh. */
+function shDoiThuTu(string $bang, array $ids, int $id, int $dir): void {
+  $i = array_search($id, $ids, true);
+  if ($i === false) out(['ok' => false, 'error' => 'Không thấy dòng này.'], 404);
+  $j = $i + ($dir < 0 ? -1 : 1);
+  if ($j < 0 || $j >= count($ids)) out(['ok' => true]);
+  [$ids[$i], $ids[$j]] = [$ids[$j], $ids[$i]];
+  $pdo = db();
+  $pdo->beginTransaction();
+  $st = $pdo->prepare("UPDATE $bang SET pos = ? WHERE id = ?");
+  foreach ($ids as $k => $x) $st->execute([$k, $x]);
+  $pdo->commit();
 }
 
 /* Ca của chính mình còn treo vì quên chấm ra (40 ngày gần đây) — để nhắc
