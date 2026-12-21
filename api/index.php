@@ -1834,6 +1834,119 @@ case 'repair_del': {
   out(['ok' => true]);
 }
 
+/* ===== việc ngoài luồng (vô lược nước hoa, mặt nạ…) ===== */
+
+/* Màn của quản lý cho một ngày: danh mục + mốc, ai có chấm công hôm đó (bao
+   nhiêu giờ), đã ghi gì; kèm cộng dồn cả tháng của từng người. */
+case 'side_list': {
+  shRequireManager();
+  $ngay = (string)inp('date', date('Y-m-d'));
+  if (!shNgayHopLe($ngay)) $ngay = date('Y-m-d');
+  $thang = substr($ngay, 0, 7);
+  /* Giờ trong ngày: ca đã chấm ra + ca đang làm (tính tới bây giờ, chỉ để xem). */
+  $st = db()->prepare('SELECT employee_id, SUM(CASE WHEN clock_out_at IS NOT NULL THEN clock_out_at - clock_in_at ELSE 0 END) xong,
+                              SUM(CASE WHEN clock_out_at IS NULL THEN ? - clock_in_at ELSE 0 END) dang
+                         FROM attendance WHERE work_date = ? GROUP BY employee_id');
+  $st->execute([time(), $ngay]);
+  $gio = [];
+  foreach ($st->fetchAll() as $r) $gio[(int)$r['employee_id']] = ['xong' => round((int)$r['xong'] / 3600, 2), 'dang' => round(max(0, (int)$r['dang']) / 3600, 2)];
+  $nv = [];
+  foreach (db()->query("SELECT id, name, training FROM employees WHERE active = 1 AND role <> 'counter' ORDER BY name")->fetchAll() as $e) {
+    $g = $gio[(int)$e['id']] ?? ['xong' => 0, 'dang' => 0];
+    $nv[] = ['id' => (int)$e['id'], 'name' => $e['name'], 'training' => (int)$e['training'], 'hours' => $g['xong'], 'open' => $g['dang']];
+  }
+  $st = db()->prepare('SELECT j.*, e.name FROM side_jobs j JOIN employees e ON e.id = j.employee_id WHERE j.work_date = ? ORDER BY e.name, j.id');
+  $st->execute([$ngay]);
+  $hom = [];
+  foreach ($st->fetchAll() as $j) {
+    $g = shGioNgay((int)$j['employee_id'], $ngay);
+    $hom[] = ['id' => (int)$j['id'], 'employee_id' => (int)$j['employee_id'], 'name' => $j['name'], 'product_id' => (int)$j['product_id'],
+              'product' => $j['product'], 'unit' => $j['unit'], 'tier_n' => (int)$j['tier_n'], 'rate' => (float)$j['rate'], 'done' => (int)$j['done'],
+              'hours' => round($g, 2), 'amount' => round($g * (float)$j['rate'], 1)];
+  }
+  $st = db()->prepare('SELECT DISTINCT j.employee_id, e.name FROM side_jobs j JOIN employees e ON e.id = j.employee_id WHERE j.work_date LIKE ? ORDER BY e.name');
+  $st->execute([$thang . '-%']);
+  $cong = [];
+  foreach ($st->fetchAll() as $e) {
+    $ds = shNgoaiLuongThang((int)$e['employee_id'], $thang);
+    $gioNgay = array_column($ds, 'hours', 'date');          // một ngày làm hai sản phẩm vẫn chỉ tính giờ một lần
+    $cong[] = ['employee_id' => (int)$e['employee_id'], 'name' => $e['name'], 'days' => count($gioNgay),
+               'hours' => round(array_sum($gioNgay), 2), 'amount' => round(array_sum(array_column($ds, 'amount')), 1)];
+  }
+  out(['ok' => true, 'date' => $ngay, 'today' => date('Y-m-d'), 'products' => shSpNgoai(), 'staff' => $nv, 'jobs' => $hom, 'month' => $thang, 'month_sum' => $cong]);
+}
+
+/* Ghi (hoặc đổi) mốc một người đạt được trong ngày cho một sản phẩm. */
+case 'side_save': {
+  $u    = shRequireManager();
+  $ngay = (string)inp('date', '');
+  $eid  = (int)inp('employee_id', 0);
+  $pid  = (int)inp('product_id', 0);
+  $n    = (int)inp('tier_n', 0);
+  if (!shNgayHopLe($ngay) || $ngay > date('Y-m-d')) out(['ok' => false, 'error' => 'Ngày chưa đúng (không ghi trước cho ngày mai).'], 400);
+  $st = db()->prepare("SELECT name FROM employees WHERE id = ? AND role <> 'counter'");
+  $st->execute([$eid]);
+  $ten = $st->fetchColumn();
+  if ($ten === false) out(['ok' => false, 'error' => 'Chọn nhân viên.'], 400);
+  $sp = null;
+  foreach (shSpNgoai() as $p) if ($p['id'] === $pid) $sp = $p;
+  if (!$sp) out(['ok' => false, 'error' => 'Chọn sản phẩm.'], 400);
+  $muc = null;
+  foreach ($sp['tiers'] as $t) if ((int)$t['n'] === $n) $muc = $t;
+  if (!$muc) out(['ok' => false, 'error' => 'Chọn mốc đạt được.'], 400);
+  $lam = max(0, min(100000, (int)inp('done', 0)));
+  $now = time();
+  db()->prepare('INSERT INTO side_jobs (employee_id, work_date, product_id, product, unit, tier_n, rate, done, created_by, created_at, updated_at)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                 ON CONFLICT(employee_id, work_date, product_id) DO UPDATE SET product = excluded.product, unit = excluded.unit,
+                   tier_n = excluded.tier_n, rate = excluded.rate, done = excluded.done, updated_at = excluded.updated_at')
+      ->execute([$eid, $ngay, $pid, $sp['name'], $sp['unit'], $n, (float)$muc['k'], $lam, (int)$u['id'], $now, $now]);
+  shAudit((int)$u['id'], 'side_save', "$ten · $ngay · {$sp['name']} mốc $n {$sp['unit']} (+{$muc['k']}k/giờ)");
+  out(['ok' => true]);
+}
+
+case 'side_del': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT j.*, e.name FROM side_jobs j JOIN employees e ON e.id = j.employee_id WHERE j.id = ?');
+  $st->execute([$id]);
+  $j = $st->fetch();
+  if (!$j) out(['ok' => false, 'error' => 'Dòng này không còn nữa.'], 404);
+  db()->prepare('DELETE FROM side_jobs WHERE id = ?')->execute([$id]);
+  shAudit((int)$u['id'], 'side_del', "{$j['name']} · {$j['work_date']} · {$j['product']} mốc {$j['tier_n']}");
+  out(['ok' => true]);
+}
+
+/* Thêm / sửa một sản phẩm và bảng mốc. Đổi mốc chỉ áp cho lần ghi SAU —
+   ngày đã ghi giữ mức cũ (đã chép vào side_jobs). */
+case 'side_product_save': {
+  $u   = shRequireManager();
+  $id  = (int)inp('id', 0);
+  $chu = function ($k, $n) { $v = inp($k, ''); return is_scalar($v) ? mb_substr(trim((string)$v), 0, $n) : ''; };
+  $ten = $chu('name', 60);
+  if ($ten === '') out(['ok' => false, 'error' => 'Chưa có tên sản phẩm.'], 400);
+  $tiers = [];
+  foreach ((is_array(inp('tiers')) ? inp('tiers') : []) as $t) {
+    if (!is_array($t)) continue;
+    $n = (int)($t['n'] ?? 0); $k = round((float)($t['k'] ?? 0), 1);
+    if ($n > 0 && $k > 0) $tiers[$n] = ['n' => $n, 'k' => $k];
+  }
+  ksort($tiers);
+  if (!$tiers) out(['ok' => false, 'error' => 'Cần ít nhất một mốc (số lượng và tiền cộng mỗi giờ).'], 400);
+  $v = [$ten, $chu('unit', 20) ?: 'cái', $chu('sub_unit', 20), max(0, min(10000, (int)inp('per', 0))),
+        json_encode(array_values($tiers)), inp('active') === null ? 1 : (int)(bool)inp('active')];
+  if ($id > 0) {
+    db()->prepare('UPDATE side_products SET name = ?, unit = ?, sub_unit = ?, per = ?, tiers = ?, active = ? WHERE id = ?')->execute(array_merge($v, [$id]));
+  } else {
+    $pos = (int)db()->query('SELECT COALESCE(MAX(pos), -1) + 1 FROM side_products')->fetchColumn();
+    db()->prepare('INSERT INTO side_products (name, unit, sub_unit, per, tiers, active, pos, created_at) VALUES (?,?,?,?,?,?,?,?)')
+        ->execute(array_merge($v, [$pos, time()]));
+    $id = (int)db()->lastInsertId();
+  }
+  shAudit((int)$u['id'], 'side_product_save', $ten . ': ' . implode(', ', array_map(function ($t) { return "{$t['n']}→{$t['k']}k"; }, $tiers)));
+  out(['ok' => true, 'id' => $id]);
+}
+
 /* ===== bảng lương ===== */
 
 /* Bảng lương một người một tháng. Mỗi khoản là một dòng, cộng lại ra tổng.
@@ -2023,13 +2136,13 @@ case 'payroll_save': {
 
   /* Dòng lấy giá trị từ giờ công thì không cho sửa giá trị — sửa cũng vô
      ích, lần mở sau nó lại tính lại từ chấm công. */
-  $qty  = in_array($cu['source'], ['hours', 'tn'], true)
+  $qty  = in_array($cu['source'], ['hours', 'tn', 'nl'], true)
         ? (float)$cu['qty']
         : (inp('qty') !== null ? (float)inp('qty') : (float)$cu['qty']);
   /* Chuyên cần: giá trị chỉ là -1 (tự động) / 1 (đạt) / 0 (không đạt). */
   if ($cu['source'] === 'cc') $qty = $qty < 0 ? -1.0 : ($qty > 0 ? 1.0 : 0.0);
   /* Thâm niên / chuyên cần lấy mức theo Level — không gõ tay. */
-  $rate = in_array($cu['source'], ['tn', 'cc'], true) ? 0.0
+  $rate = in_array($cu['source'], ['tn', 'cc', 'nl'], true) ? 0.0
         : (inp('rate') !== null ? (float)inp('rate') : (float)$cu['rate']);
   $note = inp('note') !== null
         ? mb_substr(trim((string)inp('note')), 0, 200) : (string)$cu['note'];
@@ -2651,6 +2764,24 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
       $d['cc_auto'] = $tuDong;
       return [$d];
     }
+    /* Việc ngoài luồng: mỗi sản phẩm + mốc một dòng = tổng giờ công những
+       ngày đạt mốc đó × mức k/giờ đã ghi. */
+    if ($src === 'nl') {
+      $ds = shNgoaiLuongThang((int)$emp['id'], $month);
+      if (!$ds) return [$mot($r['label'], 0, 0, 'Chưa ghi ngày nào (Thêm → Việc ngoài luồng)')];
+      $nhom = [];
+      foreach ($ds as $j) $nhom[$j['product'] . '|' . $j['tier_n'] . '|' . $j['rate']][] = $j;
+      $ra = [];
+      foreach ($nhom as $g) {
+        $f = $g[0];
+        $ghi = count($g) . ' ngày: ' . implode(', ', array_map(function ($j) {
+                 return date('d/m', strtotime($j['date'])) . ' ' . str_replace('.', ',', (string)round(round($j['hours'], 2), 1)) . 'g'; }, array_slice($g, 0, 8)))
+             . (count($g) > 8 ? '…' : '');
+        $ra[] = $mot($r['label'] . ' · ' . $f['product'] . ' · mốc ' . $f['tier_n'] . ' ' . $f['unit'],
+                     array_sum(array_column($g, 'hours')), $f['rate'], $ghi);
+      }
+      return $ra;
+    }
     $q = $src === 'hours' ? $gioCua($r['department_id']) : (float)$r['qty'];
     return [$mot($r['label'], $q, (float)$r['rate'])];
   };
@@ -2673,6 +2804,18 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
   $stBp->execute([$eid]);
   $tach = ((int)$stBp->fetchColumn()) >= 2;
 
+  /* Tháng có ghi việc ngoài luồng → bảo đảm có dòng 'nl' (ở Khoản chung). */
+  $stNl = db()->prepare('SELECT 1 FROM side_jobs WHERE employee_id = ? AND work_date LIKE ? LIMIT 1');
+  $stNl->execute([$eid, $month . '-%']);
+  $coNl = (bool)$stNl->fetchColumn();
+  $themNl = function () use (&$tatCa, $st, $eid, $month) {
+    foreach ($tatCa as $r) if ($r['source'] === 'nl') return;
+    db()->prepare("INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
+                   VALUES (?,?,'Việc ngoài luồng','nl',0,0,0,97,?)")->execute([$eid, $month, time()]);
+    $st->execute([$eid, $month]);
+    $tatCa = $st->fetchAll();
+  };
+
   $tenTab = function ($id) use ($tenBp) {
     if ($id === 0)  return 'Khoản chung';
     if ($id === -1) return 'Chưa ghi bộ phận';
@@ -2694,6 +2837,10 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
     $st->execute([$eid, $month]);
     $tatCa = $st->fetchAll();
   }
+
+  /* Bảng còn trắng của người làm MỘT bên thì để phần dựng sẵn ở dưới chạy
+     trước (nó chỉ chạy khi bảng trống), rồi mới thêm dòng ngoài luồng. */
+  if ($coNl && ($tatCa || $tach)) $themNl();
 
   $tabs = [];
   $bpXem = null;
@@ -2799,6 +2946,7 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
     } else {
       $ins->execute([$eid, $month, 'Thâm niên', 'hours', 0, (float)$emp['seniority'], $t++, $now]);
     }
+    if ($coNl) $ins->execute([$eid, $month, 'Việc ngoài luồng', 'nl', 0, 0, $t++, $now]);
 
     $st->execute([$eid, $month]);
     $items = $st->fetchAll();
@@ -2806,7 +2954,7 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
 
   $rows = []; $tong = 0.0;
   foreach ($items as $r) foreach ($phan($r) as $iPhan => $pp) {
-    $tuGio = in_array($r['source'], ['hours', 'tn'], true);
+    $tuGio = in_array($r['source'], ['hours', 'tn', 'nl'], true);
     $bp    = (int)$r['department_id'];
     $qtyDu = $pp['qty'];
     $tien  = $pp['amount'];
@@ -2814,7 +2962,7 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
     $rows[] = [
       'id'     => (int)$r['id'],
       'part'   => $iPhan,
-      'label'  => in_array($r['source'], ['tn', 'cc'], true) ? $pp['label'] : $r['label'],
+      'label'  => in_array($r['source'], ['tn', 'cc', 'nl'], true) ? $pp['label'] : $r['label'],
       'auto_note' => $pp['auto'],
       'cc'     => $pp['cc'] ?? null,
       'cc_auto'=> $pp['cc_auto'] ?? null,
@@ -2950,6 +3098,44 @@ function shBaoHanhSapHet(): array {
   $st = db()->prepare("SELECT id, device, until, vendor FROM repairs WHERE until <> '' AND until >= ? AND until <= ? ORDER BY until LIMIT 5");
   $st->execute([date('Y-m-d'), date('Y-m-d', strtotime('+30 days'))]);
   return array_map(function ($r) { return ['id' => (int)$r['id'], 'device' => $r['device'], 'until' => $r['until'], 'vendor' => $r['vendor']]; }, $st->fetchAll());
+}
+
+/* ===== việc ngoài luồng: helpers ===== */
+
+/* Danh mục sản phẩm. Lần đầu (chưa có gì) dựng sẵn "Vô lược nước hoa" theo
+   bảng mốc chủ đang dùng: 30 bịch +4k, 60 +10k, 75 +14k, 100 +20k mỗi giờ. */
+function shSpNgoai(): array {
+  if (!(int)db()->query('SELECT COUNT(*) FROM side_products')->fetchColumn())
+    db()->prepare("INSERT INTO side_products (name, unit, sub_unit, per, tiers, pos, created_at) VALUES (?,?,?,?,?,0,?)")
+        ->execute(['Vô lược nước hoa', 'bịch', 'lược', 12, json_encode([['n' => 30, 'k' => 4], ['n' => 60, 'k' => 10], ['n' => 75, 'k' => 14], ['n' => 100, 'k' => 20]]), time()]);
+  $ra = [];
+  foreach (db()->query('SELECT * FROM side_products ORDER BY active DESC, pos, id')->fetchAll() as $p) {
+    $t = json_decode($p['tiers'], true);
+    $ra[] = ['id' => (int)$p['id'], 'name' => $p['name'], 'unit' => $p['unit'], 'sub_unit' => $p['sub_unit'], 'per' => (int)$p['per'],
+             'tiers' => is_array($t) ? $t : [], 'active' => (int)$p['active']];
+  }
+  return $ra;
+}
+
+/* Giờ công đã chấm ra của một người trong một ngày (mọi ca, mọi bộ phận). */
+function shGioNgay(int $eid, string $ngay): float {
+  $st = db()->prepare('SELECT COALESCE(SUM(clock_out_at - clock_in_at), 0) FROM attendance
+                        WHERE employee_id = ? AND work_date = ? AND clock_out_at IS NOT NULL');
+  $st->execute([$eid, $ngay]);
+  return (int)$st->fetchColumn() / 3600;
+}
+
+/* Các dòng việc ngoài luồng của một người trong tháng, kèm giờ công từng ngày. */
+function shNgoaiLuongThang(int $eid, string $month): array {
+  $st = db()->prepare('SELECT * FROM side_jobs WHERE employee_id = ? AND work_date LIKE ? ORDER BY work_date, id');
+  $st->execute([$eid, $month . '-%']);
+  $ra = [];
+  foreach ($st->fetchAll() as $j) {
+    $g = shGioNgay($eid, $j['work_date']);
+    $ra[] = ['date' => $j['work_date'], 'product' => $j['product'], 'unit' => $j['unit'], 'tier_n' => (int)$j['tier_n'],
+             'rate' => (float)$j['rate'], 'hours' => $g, 'amount' => round($g * (float)$j['rate'], 1)];
+  }
+  return $ra;
 }
 
 /* Chữ của mục thứ i: 0 → A … 25 → Z, 26 → AA… */

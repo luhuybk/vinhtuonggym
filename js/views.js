@@ -887,7 +887,7 @@ payroll(d, dsNhanVien){
      lên Level hiện thành 2 dòng cùng id; xoá + ghi chú chỉ ở dòng đầu. */
   const hang = d.rows.map(r => {
     const src  = r.source;
-    const tu   = src === 'tn' || src === 'cc';
+    const tu   = src === 'tn' || src === 'cc' || src === 'nl';
     const dau  = !r.part;
     const lv   = (r.label.match(/ · Level (\d+)$/) || [])[1];
     const ten  = tu ? r.label.replace(/ · Level \d+$/, '') : r.label;
@@ -908,12 +908,12 @@ payroll(d, dsNhanVien){
       ? `<button class="ccnut ${r.qty ? 'dat' : 'rot'}" data-act="ccDoi" data-id="${r.id}" data-mode="${r.cc}"
            title="Bấm để đổi: tự động → đạt → không đạt">${r.qty ? '✓ Đạt' : '✗ Không đạt'}</button>${
            r.cc && r.cc !== 'auto' ? '<div class="pltay">chọn tay</div>' : ''}<span class="tugio" data-v="${r.qty}" hidden></span>`
-      : (src === 'hours' || src === 'tn')
-        ? `<span class="tugio" data-v="${r.qty_exact}" title="${src === 'tn' ? 'giờ công chính thức tính ở Level này'
+      : (src === 'hours' || src === 'tn' || src === 'nl')
+        ? `<span class="tugio" data-v="${r.qty_exact}" title="${src === 'tn' ? 'giờ công chính thức tính ở Level này' : src === 'nl' ? 'giờ công của những ngày đạt mốc này'
             : (r.department ? 'giờ công bên ' + esc(r.department) : 'tổng giờ công tháng này')}">${so(r.qty)}</span><small>giờ</small>`
         : `<input class="o num" data-f="qty" inputmode="decimal" value="${r.qty || ''}" placeholder="0">`;
     const heSo = tu
-      ? `<span class="hsco" data-v="${r.rate}">${so(r.rate || 0)}</span><small>${src === 'tn' ? 'k/giờ' : 'k'}</small>`
+      ? `<span class="hsco" data-v="${r.rate}">${so(r.rate || 0)}</span><small>${src === 'tn' || src === 'nl' ? 'k/giờ' : 'k'}</small>`
       : `<input class="o num" data-f="rate" inputmode="decimal" value="${r.rate || ''}" placeholder="0"><small>${src === 'hours' ? 'k/giờ' : 'k'}</small>`;
     return `<tr data-id="${r.id}" class="plrow ${src}${dau ? '' : ' phu'}">
       <td class="plkhoan">${tu ? `<div class="plten">${esc(ten)}</div>`
@@ -923,7 +923,7 @@ payroll(d, dsNhanVien){
       <td class="plso plhs" data-nhan="Hệ số">${heSo}</td>
       <td class="pltien${r.amount ? '' : ' zero'}" data-tien>${tienLuong(r.amount)}</td>
       <td class="plghi">${dau ? `<input class="o" data-f="note" value="${esc(r.note || '')}" placeholder="ghi chú…">` : ''}</td>
-      <td class="plx">${dau ? `<button class="xoa" data-act="payDel" data-id="${r.id}" data-label="${esc(r.label)}" title="Xoá dòng">×</button>` : ''}</td>
+      <td class="plx">${dau && src !== 'nl' ? `<button class="xoa" data-act="payDel" data-id="${r.id}" data-label="${esc(r.label)}" title="Xoá dòng">×</button>` : ''}</td>
     </tr>`;
   }).join('');
 
@@ -1619,6 +1619,7 @@ more(){
     ['me',        '📋', 'Công của tôi'],
     ['timesheet', '📊', 'Bảng công cả quán'],
     ['payroll',   '💰', 'Bảng lương'],
+    ['ngoaiLuong','🧴', 'Việc ngoài luồng (lược nước hoa, mặt nạ…)'],
     ['staff',     '👤', 'Nhân viên'],
     ['depts',     '🏷', 'Bộ phận'],
     ['settings',  '⚙︎', 'Cài đặt'],

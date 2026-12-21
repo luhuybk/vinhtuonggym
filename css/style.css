@@ -1286,3 +1286,23 @@ table.pl.plall tfoot td.pltien{color:var(--ok);font-size:17px}
 .bhanh.to figcaption{justify-content:center;color:#ddd}
 .bhnhac{border-color:rgba(255,184,77,.45);padding:12px 14px}
 .bhnhac > b{color:var(--warn)}
+
+/* ---- việc ngoài luồng ---- */
+.nlngay{gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.nlngay input[type=date]{padding:8px 10px;border-radius:10px;background:var(--bg2);border:1px solid var(--line);color:var(--tx)}
+.nlbuoc{font-size:12px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--tx2);margin:14px 0 8px}
+.card > .nlbuoc:first-child{margin-top:0}
+.nlkhac{margin-top:8px} .nlkhac summary{cursor:pointer;font-size:13px}
+.nlmocs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.nlmoc{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 12px;border-radius:11px;background:var(--bg3);border:1px solid var(--line);color:var(--tx);text-align:left}
+.nlmoc span{font-size:13.5px;color:var(--tx2)} .nlmoc b{font-size:17px;color:var(--ok)}
+.nlmoc.on{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 14%,transparent)} .nlmoc.on span{color:var(--tx)}
+.nlxem{margin-top:12px;padding:10px 12px;border-radius:10px;background:rgba(61,220,151,.08);border:1px solid rgba(61,220,151,.35);line-height:1.6}
+.nltien{color:var(--ok);font-variant-numeric:tabular-nums;white-space:nowrap}
+.nlcanh{color:var(--warn);font-size:13px}
+.nlcai summary{cursor:pointer;list-style:none} .nlcai summary::-webkit-details-marker{display:none}
+.nlsp{margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)}
+.nlsp.an{opacity:.6}
+.nlsp input,#nlLam{padding:8px 10px;border-radius:9px;background:var(--bg3);border:1px solid var(--line);color:var(--tx);font-size:14px}
+.nlbang{margin-top:8px;display:flex;flex-direction:column;gap:6px}
+.nlmocdong{gap:6px;align-items:center} .nlmocdong .nlN{width:110px} .nlmocdong .nlK{width:70px}

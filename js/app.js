@@ -313,6 +313,9 @@ const App = {
           this.wirePayroll(); this.wireLevel();
           break;
         }
+        case 'ngoaiLuong':
+          await this.renderNgoaiLuong(view);
+          break;
         case 'baoHanh': case 'baoHanhXem': case 'baoHanhEdit':
           await this.renderBaoHanh(view);
           break;
@@ -439,6 +442,7 @@ const App = {
       return this.payEdit(el, act);
     if (act === 'csvPay')      return this.downloadPayCsv();
     if (act && act.startsWith('st') && act.length > 2 && act[2] === act[2].toUpperCase() && this.soTayAct(act, el) !== false) return;
+    if (act && act.startsWith('nl') && act.length > 2 && act[2] === act[2].toUpperCase() && this.nlAct && this.nlAct(act, el) !== false) return;
     if (act && act.startsWith('bh') && act.length > 2 && act[2] === act[2].toUpperCase() && this.bhAct && this.bhAct(act, el) !== false) return;
     if (act === 'payAll'){ this.payAll = true; return this.render(); }
     if (act === 'paySumPublish') return this.paySumPublish(el);

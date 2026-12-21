@@ -689,3 +689,38 @@ CREATE TABLE IF NOT EXISTS repair_photos (
   created_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_repair_photos ON repair_photos(repair_id);
+
+/* Việc ngoài luồng (vô lược nước hoa, gấp mặt nạ…) để nhân viên tăng thu
+   nhập. Mỗi sản phẩm có các MỐC: làm đủ n đơn vị trong ngày thì mỗi giờ công
+   hôm đó được cộng thêm k nghìn. tiers = JSON [{"n":30,"k":4},…]; per = số
+   đơn vị nhỏ trong một đơn vị (1 bịch = 12 lược) chỉ để hiện cho dễ hiểu. */
+CREATE TABLE IF NOT EXISTS side_products (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT    NOT NULL,
+  unit        TEXT    NOT NULL DEFAULT 'bịch',
+  sub_unit    TEXT    NOT NULL DEFAULT '',
+  per         INTEGER NOT NULL DEFAULT 0,
+  tiers       TEXT    NOT NULL DEFAULT '[]',
+  active      INTEGER NOT NULL DEFAULT 1,
+  pos         INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+);
+/* Một dòng = một người, một ngày, một sản phẩm, đạt mốc nào. Tên sản phẩm,
+   mốc và mức k/giờ CHÉP LẠI lúc ghi — sau này đổi bảng mốc thì ngày cũ vẫn
+   giữ đúng số đã hứa. Tiền = rate × giờ công ngày đó (tính lúc ra bảng lương). */
+CREATE TABLE IF NOT EXISTS side_jobs (
+  id          INTEGER PRIMARY KEY,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  work_date   TEXT    NOT NULL,
+  product_id  INTEGER NOT NULL,
+  product     TEXT    NOT NULL,
+  unit        TEXT    NOT NULL DEFAULT '',
+  tier_n      INTEGER NOT NULL,
+  rate        REAL    NOT NULL,
+  done        INTEGER NOT NULL DEFAULT 0,
+  created_by  INTEGER,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_side_jobs ON side_jobs(employee_id, work_date, product_id);
+CREATE INDEX IF NOT EXISTS idx_side_jobs_date ON side_jobs(work_date);
