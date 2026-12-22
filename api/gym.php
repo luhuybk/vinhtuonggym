@@ -1318,6 +1318,7 @@ case 'member_save': {
 case 'member_del': {
   $u  = shRequireManager();
   $id = (int)inp('id', 0);
+  db()->beginTransaction();      // quầy đang bán gói cho đúng khách này thì đợi, đừng xoá luôn gói vừa thu tiền
   $st = db()->prepare('SELECT COUNT(*) FROM memberships WHERE member_id = ? AND close_id IS NULL');
   $st->execute([$id]);
   if ((int)$st->fetchColumn() > 0)
@@ -1352,6 +1353,7 @@ case 'member_del': {
   if ($ten === '') out(['ok' => false, 'error' => 'Không còn hồ sơ này.'], 404);
   db()->prepare('DELETE FROM members WHERE id = ?')->execute([$id]);
   shAudit((int)$u['id'], 'member_del', "#$id $ten");
+  db()->commit();
   out(['ok' => true]);
 }
 
@@ -1505,6 +1507,7 @@ case 'service_add': {
 case 'hold_end': {
   $u  = shRequireUser();
   $id = (int)inp('id', 0);
+  db()->beginTransaction();
   $st = db()->prepare('SELECT ms.*, m.end_date mem_end FROM memberships ms JOIN members m ON m.id = ms.member_id WHERE ms.id = ?');
   $st->execute([$id]);
   $r = $st->fetch();
@@ -1518,6 +1521,7 @@ case 'hold_end': {
       ->execute([$nay, shAddDays($r['end_date'], -$bot), $bot, ' · đi tập lại ' . date('d/m', strtotime($nay)), $id]);
   gMemberRefresh((int)$r['member_id']);
   shAudit((int)$u['id'], 'hold_end', "#$id bớt $bot ngày");
+  db()->commit();
   out(['ok' => true, 'days_back' => $bot]);
 }
 
@@ -1532,6 +1536,7 @@ case 'membership_method': {
   $id = (int)inp('id', 0);
   $pt = (string)inp('method', '');
   if (!in_array($pt, ['cash', 'transfer'], true)) out(['ok' => false, 'error' => 'Chỉ đổi giữa tiền mặt và chuyển khoản.'], 400);
+  db()->beginTransaction();      // đang chốt két thì đợi xong, rồi mới xem gói này đã chốt chưa
   $st = db()->prepare('SELECT * FROM memberships WHERE id = ?');
   $st->execute([$id]);
   $r = $st->fetch();
@@ -1540,16 +1545,18 @@ case 'membership_method': {
     out(['ok' => false, 'error' => 'Gói này không thu tiền ở quầy — không có gì để đổi.'], 400);
   if ($r['close_id'] !== null && !gLaQuanLy($u))
     out(['ok' => false, 'code' => 'closed', 'error' => 'Gói này đã chốt ca — nhờ chủ / quản lý đổi.'], 403);
-  if ($r['method'] === $pt) out(['ok' => true, 'same' => true]);
+  if ($r['method'] === $pt) { db()->rollBack(); out(['ok' => true, 'same' => true]); }
   db()->prepare('UPDATE memberships SET method = ? WHERE id = ?')->execute([$pt, $id]);
   shAudit((int)$u['id'], 'membership_method', "#$id mem#{$r['member_id']} {$r['package_name']} {$r['price']}: {$r['method']} → $pt"
           . ($r['close_id'] !== null ? " (đã chốt ca #{$r['close_id']})" : ''));
+  db()->commit();
   out(['ok' => true]);
 }
 
 case 'membership_save': {
   $u  = shRequireManager();
   $id = (int)inp('id', 0);
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM memberships WHERE id = ?');
   $st->execute([$id]);
   $r = $st->fetch();
@@ -1592,7 +1599,6 @@ case 'membership_save': {
   $vaoKet = $gia !== $giaCu && $r['close_id'] !== null && inp('chenh') === 'ket';
 
   $pdo = db();
-  $pdo->exec('BEGIN IMMEDIATE');
   $pdo->prepare('UPDATE memberships SET start_date = ?, end_date = ?, note = ?, price = ? WHERE id = ?')
       ->execute([$start, $end, trim((string)inp('note', $r['note'])), $gia, $id]);
   if ($vaoKet) {
@@ -1608,7 +1614,7 @@ case 'membership_save': {
     $pdo->prepare('UPDATE memberships SET package_id = ?, package_name = ?, days = ? WHERE id = ?')
         ->execute([(int)$goi['id'], $goi['name'], (int)$goi['days'], $id]);
   gMemberRefresh((int)$r['member_id']);
-  $pdo->exec('COMMIT');
+  $pdo->commit();
   shAudit((int)$u['id'], 'membership_save', "#$id " . ($goi ? "gói {$r['package_name']} → {$goi['name']}, " : '')
                                         . "{$r['start_date']}→{$r['end_date']} thành {$start}→$end"
                                         . ($gia !== $giaCu ? ", tiền $giaCu → $gia" . ($r['close_id'] !== null ? ($vaoKet ? ' (chênh vào két)' : ' (không qua két)') : '') : '')
@@ -1623,13 +1629,13 @@ case 'membership_del': {
   $u  = shRequireUser();
   if (!gLaQuanLy($u)) out(['ok' => false, 'error' => 'Xoá gói đã bán cần quản lý — bán nhầm thì báo quản lý xoá.'], 403);
   $id = (int)inp('id', 0);
+  db()->beginTransaction();      // hai máy cùng xoá một gói: máy sau phải thấy gói đã mất, không dời ngày lần nữa
   $st = db()->prepare('SELECT * FROM memberships WHERE id = ?');
   $st->execute([$id]);
   $r = $st->fetch();
   if (!$r) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
   gDungDong($r);
   gDuocXoa($u, $r['close_id'] === null ? null : (int)$r['close_id'], $r['employee_id']);
-  db()->beginTransaction();
   db()->prepare('DELETE FROM memberships WHERE id = ?')->execute([$id]);
   $dich = $r['start_date'] !== '' && $r['end_date'] !== ''
         ? gDoiChuoi($r, (string)$r['end_date'], -gSoNgayGiua((string)$r['start_date'], (string)$r['end_date'])) : 0;
@@ -2539,6 +2545,7 @@ case 'sale_del': {
   $u  = shRequireUser();
   if (!gLaQuanLy($u)) out(['ok' => false, 'error' => 'Huỷ đơn bán hàng cần quản lý — bấm nhầm thì báo quản lý huỷ.'], 403);
   $id = (int)inp('id', 0);
+  db()->beginTransaction();      // khách đang trả nợ đúng đơn này thì đợi, không thì nợ thành số âm
   $st = db()->prepare('SELECT * FROM sales WHERE id = ?');
   $st->execute([$id]);
   $s = $st->fetch();
@@ -2548,7 +2555,6 @@ case 'sale_del': {
   if ($s['method'] === 'debt' && ($loi = gNoAm($s)) !== '') out(['ok' => false, 'error' => $loi], 409);
 
   $pdo = db();
-  $pdo->beginTransaction();
   /* Trả hàng về kho — đơn bấm nhầm thì chai nước vẫn nằm trên kệ. */
   $st = $pdo->prepare('SELECT product_id, qty FROM sale_items WHERE sale_id = ?');
   $st->execute([$id]);
@@ -2702,6 +2708,7 @@ case 'cash_adjust': {
 case 'expense_del': {
   $u  = shRequireUser();
   $id = (int)inp('id', 0);
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM expenses WHERE id = ?');
   $st->execute([$id]);
   $x = $st->fetch();
@@ -2720,6 +2727,7 @@ case 'expense_del': {
   gDuocXoa($u, $x['close_id'] === null ? null : (int)$x['close_id'], $x['employee_id']);
   db()->prepare('DELETE FROM expenses WHERE id = ?')->execute([$id]);
   shAudit((int)$u['id'], 'expense_del', "#$id {$x['kind']} {$x['amount']} {$x['reason']}");
+  db()->commit();
   out(['ok' => true]);
 }
 
@@ -3201,6 +3209,7 @@ case 'renew_list': {
    nhắn Zalo rồi gọi luôn — chỉ tính một. */
 case 'renew_mark': {
   $u  = shRequireManager();
+  db()->beginTransaction();
   $st = db()->prepare('SELECT id, end_date FROM members WHERE id = ?');
   $st->execute([(int)inp('member_id', 0)]);
   $m = $st->fetch();
@@ -3210,6 +3219,7 @@ case 'renew_mark': {
   $cu = $st->fetch();
   if (inp('undo')) {
     if ($cu) db()->prepare('DELETE FROM renew_notes WHERE id = ?')->execute([(int)$cu['id']]);
+    db()->commit();
     /* Người khác đã nhắc từ trước thì vẫn còn lần đó. */
     out(['ok' => true, 'nhac' => gNhacCuoi((int)$m['id'], (string)$m['end_date'])]);
   }
@@ -3217,6 +3227,7 @@ case 'renew_mark': {
   if ($cu && $nay - (int)$cu['created_at'] < 600) $nay = (int)$cu['created_at'];
   else db()->prepare('INSERT INTO renew_notes (member_id, end_date, employee_id, created_at) VALUES (?,?,?,?)')
            ->execute([(int)$m['id'], $m['end_date'], (int)$u['id'], $nay]);
+  db()->commit();
   out(['ok' => true, 'nhac' => ['at' => $nay, 'who' => $u['name']]]);
 }
 

@@ -113,7 +113,12 @@ $DB_FILE = defined('SH_DB_FILE') ? SH_DB_FILE : __DIR__ . '/data/shifthub.sqlite
       chỉ dùng fetchAll() hoặc lấy đúng một dòng; muốn lặp từng dòng thì
       dùng fetchAll(), đừng gọi fetch() nhiều lần.
    2. Giao dịch nào cũng xin khoá ghi ngay từ đầu (BEGIN IMMEDIATE), không
-      đợi tới câu ghi đầu tiên ở giữa chừng. */
+      đợi tới câu ghi đầu tiên ở giữa chừng.
+   3. Lệnh nào ĐỌC để quyết định rồi mới GHI (gói này chốt ca chưa, khách còn
+      nợ không…) thì beginTransaction() TRƯỚC câu đọc, commit() trước khi trả
+      lời. Vì (1) đóng câu đọc rồi nên không còn lỗi khoá nào chặn hộ: máy kia
+      chen vào giữa lúc đọc và lúc ghi là ghi theo số cũ mà không ai hay (quầy
+      đổi cách trả tiền đúng lúc chốt két thì biên bản lệch với sổ). */
 class ShCau extends PDOStatement {
   protected function __construct() {}
   #[\ReturnTypeWillChange]

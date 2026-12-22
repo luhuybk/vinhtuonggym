@@ -349,6 +349,7 @@ case 'clock_in': {
      Sai điều kiện thì shGuardPunch() dừng luôn, không rơi xuống dưới. */
   [$w, $lat, $lng, $dist, $far] = shGuardPunch((int)$u['id']);
 
+  db()->beginTransaction();
   $st = db()->prepare('SELECT id, clock_in_at FROM attendance
                         WHERE employee_id = ? AND clock_out_at IS NULL');
   $st->execute([(int)$u['id']]);
@@ -388,6 +389,7 @@ case 'clock_in': {
     ]);
 
   shAudit((int)$u['id'], 'clock_in', $dist !== null ? "cách quán {$dist}m" : '');
+  db()->commit();
   out(['ok' => true, 'at' => $now, 'time' => date('H:i', $now), 'far' => $far]);
 }
 
@@ -399,6 +401,7 @@ case 'clock_out': {
 
   [$w, $lat, $lng, $dist, $far] = shGuardPunch((int)$u['id']);
 
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM attendance
                         WHERE employee_id = ? AND clock_out_at IS NULL');
   $st->execute([(int)$u['id']]);
@@ -439,6 +442,7 @@ case 'clock_out': {
   elseif (($het = shGioHetCa((int)$att['clock_in_at'])) && $now - $het > 3600) shAddFlag((int)$att['id'], 'OUT_LATE');
 
   shAudit((int)$u['id'], 'clock_out', sprintf('%.2f giờ', $hours));
+  db()->commit();
   out(['ok' => true, 'at' => $now, 'time' => date('H:i', $now),
        'hours' => round($hours, 2), 'far' => $far]);
 }
@@ -506,6 +510,7 @@ case 'my_status': {
 case 'forgot_claim': {
   $u  = shRequireUser();
   $id = (int)inp('id', 0);
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM attendance WHERE id = ? AND employee_id = ?');
   $st->execute([$id, (int)$u['id']]);
   $a = $st->fetch();
@@ -520,6 +525,7 @@ case 'forgot_claim': {
     out(['ok' => false, 'error' => 'Giờ về này làm ca dài hơn ' . SH_MAX_SHIFT_HOURS . ' tiếng — xem lại giúp.'], 400);
   db()->prepare('UPDATE attendance SET out_claim = ? WHERE id = ?')->execute([$ra, $id]);
   shAudit((int)$u['id'], 'forgot_claim', "#$id báo về " . date('d/m H:i', $ra));
+  db()->commit();
   out(['ok' => true, 'claim' => date('H:i', $ra)]);
 }
 
@@ -527,6 +533,7 @@ case 'forgot_claim': {
 case 'forgot_approve': {
   $u  = shRequireManager();
   $id = (int)inp('id', 0);
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM attendance WHERE id = ?');
   $st->execute([$id]);
   $a = $st->fetch();
@@ -547,6 +554,7 @@ case 'forgot_approve': {
   shDelFlag($id, 'TOO_LONG');
   shDelFlag($id, 'OUT_LATE');
   shAudit((int)$u['id'], 'forgot_approve', "#$id nv{$a['employee_id']} " . date('d/m H:i', $vao) . '→' . date('H:i', $ra));
+  db()->commit();
   out(['ok' => true]);
 }
 
@@ -1405,6 +1413,7 @@ case 'attendance_save': {
   if ($tIn === false || ($ra !== '' && $tOut === false))
     out(['ok' => false, 'error' => 'Không đọc được giờ đã nhập.'], 400);
 
+  db()->beginTransaction();      // bấm Lưu hai lần liền: lần sau phải thấy ca vừa thêm mới báo trùng giờ được
   if ($id > 0) {
     $st = db()->prepare('SELECT * FROM attendance WHERE id = ?');
     $st->execute([$id]);
@@ -1523,6 +1532,7 @@ case 'attendance_save': {
             ($tOut !== null ? date('H:i', $tOut) : 'chưa ra'));
   }
 
+  db()->commit();
   out(['ok' => true, 'id' => $id]);
 }
 
@@ -2260,6 +2270,7 @@ case 'payroll_save': {
   $id = (int)inp('id', 0);
   if (!$id) out(['ok' => false, 'error' => 'Thiếu dòng cần sửa.'], 400);
 
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM payroll_items WHERE id = ?');
   $st->execute([$id]);
   $cu = $st->fetch();
@@ -2286,6 +2297,7 @@ case 'payroll_save': {
       ->execute([$label, $qty, $rate, $note, $id]);
 
   shAudit((int)$u['id'], 'payroll_save', "#$id $label");
+  db()->commit();
   out(['ok' => true]);
 }
 
@@ -2444,6 +2456,7 @@ case 'employee_official': {
   $u  = shRequireManager();
   $id = (int)inp('id', 0);
   $ngay = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)inp('date', '')) ? (string)inp('date') : shToday();
+  db()->beginTransaction();
   $st = db()->prepare('SELECT id, name, training FROM employees WHERE id = ? AND deleted = 0');
   $st->execute([$id]);
   $e = $st->fetch();
@@ -2452,6 +2465,7 @@ case 'employee_official': {
       ->execute([$ngay, $ngay, $id]);
   shDungThuongTuDong($id);
   shAudit((int)$u['id'], 'employee_official', $e['name'] . ' từ ' . $ngay);
+  db()->commit();
   out(['ok' => true, 'date' => $ngay]);
 }
 
@@ -2496,6 +2510,7 @@ case 'employee_save': {
      mặc định về 'staff', nên một lần lưu thiếu trường là chủ tự hạ mình
      thành nhân viên và mất hết quyền. */
   $cu = null;
+  db()->beginTransaction();
   if ($id > 0) {
     $st = db()->prepare('SELECT id, role, active, rate FROM employees WHERE id = ? AND deleted = 0');
     $st->execute([$id]);
@@ -2572,6 +2587,7 @@ case 'employee_save': {
   }
 
   shAudit((int)$u['id'], 'employee_save', "#$id $name");
+  db()->commit();
   /* Trả lại số đã CHUẨN HOÁ, không phải số quản lý gõ. Giao diện đọc ngược
      cho họ xem, để lúc nhân viên báo "vào không được" thì đối chiếu được
      ngay chứ không phải đoán. */
