@@ -1233,8 +1233,10 @@ demNhanh(to, phaiCo, nhan, mo){
 /* Danh sách các khoản trong một két — dùng ở quầy và ở biên bản chốt.
    Hai cách xem: theo giờ (mới nhất trên cùng) hoặc theo mục (bán hàng, gói
    tập, trả nợ, chi — mỗi mục có tổng). pg = biên bản đã đối chiếu piGym:
-   gói nào lễ tân chưa thấy bên piGym thì gắn cờ. */
-dsKet(items, xoaDuoc, pg){
+   gói nào lễ tân chưa thấy bên piGym thì gắn cờ. xoaChi = ca đã chốt, chủ
+   vẫn gỡ được dòng chi / thu ghi bù không còn đi với khoản nào (hồ sơ khách
+   đăng ký thử đã xoá…) — số đếm két của ca đó giữ nguyên. */
+dsKet(items, xoaDuoc, pg, xoaChi){
   if (!items.length) return '<div class="list"><div class="item"><span class="muted">Chưa có khoản nào.</span></div></div>';
   if (App.ketXem === undefined){ try{ App.ketXem = localStorage.getItem('ketXem') || 'gio'; }catch(e){ App.ketXem = 'gio'; } }
   const theoMuc = App.ketXem === 'muc';
@@ -1260,7 +1262,7 @@ dsKet(items, xoaDuoc, pg){
           ${pg && r.type === 'member' && !r.pg_ok ? '<span class="badge warn">chưa thấy trên piGym</span>' : ''}</div>
       </div>
       ${tien(r)}
-      ${xoaDuoc && r.can_del ? `<button class="xoa" data-act="ketXoa" data-type="${r.type}" data-id="${r.id}" data-at="${r.at}" title="Huỷ khoản này">×</button>` : ''}
+      ${(xoaDuoc || (xoaChi && (r.type === 'expense' || r.type === 'income'))) && r.can_del ? `<button class="xoa" data-act="ketXoa" data-type="${r.type}" data-id="${r.id}" data-at="${r.at}" title="Huỷ khoản này">×</button>` : ''}
     </div>`;
   if (!theoMuc) return nut + `<div class="list">${items.map(dong1).join('')}</div>`;
   const MUC = [['adjust', '✏️ Chỉnh tiền đầu ca'], ['sale', '🥤 Bán hàng'], ['member', '🎫 Gói tập & dịch vụ'],
@@ -1786,7 +1788,7 @@ closeView(d){
     </div>` : ''}
 
     <h3 class="muc">Các khoản trong ca</h3>
-    ${Views.dsKet(d.items, false, c.pg_count >= 0)}
+    ${Views.dsKet(d.items, false, c.pg_count >= 0, API.user.role === 'owner')}
     ${Views.nhamDs(d.voids)}
   </div>`}`;
 },
