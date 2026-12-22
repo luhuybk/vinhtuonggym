@@ -23,10 +23,18 @@ const tienK = n => {
    là 15 nghìn, "1,5tr" là một triệu rưỡi. Không có món gì ở phòng gym giá
    dưới một nghìn đồng, nên số dưới 1000 chắc chắn là đang gõ theo nghìn. */
 const doiTien = v => {
-  let t = String(v == null ? '' : v).trim().toLowerCase().replace(/\s/g, '');
+  const t = String(v == null ? '' : v).toLowerCase().replace(/[\sđ₫]|vnd/g, '');
   if (!t) return 0;
-  if (/(tr|triệu)$/.test(t)) return Math.round(parseFloat(t.replace(/[^\d.,]/g, '').replace(',', '.')) * 1e6) || 0;
-  if (/(k|nghìn|ngàn)$/.test(t)) return Math.round((parseFloat(t.replace(/[^\d.,]/g, '').replace(/\./g, '').replace(',', '.')) || 0) * 1000);
+  /* "1.250" là một nghìn hai trăm rưỡi, "1,5" / "1.5" là một rưỡi. */
+  const so = s => Number(/^\d{1,3}([.,]\d{3})+$/.test(s) ? s.replace(/[.,]/g, '') : s.replace(',', '.')) || 0;
+  /* "2tr", "1,5 triệu", và kiểu nói miệng: "1tr2" = 1.200.000, "1tr250" =
+     1.250.000, "1tr50k" = 1.050.000, "1tr rưỡi" = 1.500.000. Trước đây
+     "1tr5" đọc thành 15.000đ. */
+  let m = /^(\d+(?:[.,]\d+)?)(?:tr|triệu)(?:(rưỡi)|(\d{1,3})(k|nghìn|ngàn)?)?$/.exec(t);
+  if (m) return Math.round(Number(m[1].replace(',', '.')) * 1e6
+    + (m[2] ? 5e5 : !m[3] ? 0 : m[4] ? Number(m[3]) * 1e3 : Number('0.' + m[3]) * 1e6));
+  m = /^([\d.,]+)(?:k|nghìn|ngàn)$/.exec(t);
+  if (m) return Math.round(so(m[1]) * 1000);
   const n = Number(t.replace(/\D/g, ''));
   if (!isFinite(n)) return 0;
   return n > 0 && n < 1000 ? n * 1000 : n;
@@ -53,7 +61,7 @@ const gioPhut = ts => {
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 };
 const ngayGio = ts => ngayNgan(ngayVN(new Date(ts * 1000))) + ' ' + gioPhut(ts);
-const PT = {cash: 'Tiền mặt', transfer: 'Chuyển khoản', import: 'Danh sách cũ', debt: 'Ghi nợ'};
+const PT = {cash: 'Tiền mặt', transfer: 'Chuyển khoản', import: 'Danh sách cũ', debt: 'Ghi nợ', free: 'Không thu tiền'};
 const LOAI_DV = {baoluu: 'Bảo lưu', congngay: 'Cộng ngày'};
 
 /* Hạn của hội viên, nói bằng câu lễ tân đọc to được cho khách nghe.
@@ -306,6 +314,7 @@ gymToday(g){
       <div class="stat"><div class="n">${tienK(g.sale)}</div><div class="l">Bán hàng</div></div>
       <div class="stat"><div class="n">${tienK(g.drawer.expected_cash)}</div><div class="l">Két đang có</div></div>
     </div>
+    ${Views.nhamQl(g.voids)}
     <div class="list" style="margin-bottom:12px">
       <button class="item" data-act="tab" data-id="pos" style="width:100%;text-align:left">
         <span class="grow">${nhan
@@ -317,6 +326,9 @@ gymToday(g){
       ${g.cards ? `<button class="item" data-act="tab" data-id="cards" style="width:100%;text-align:left">
         <span class="grow">🎓 <b style="color:var(--warn)">${g.cards}</b> thẻ HSSV chờ duyệt</span><span class="dim">›</span>
       </button>` : ''}
+      ${g.nhac && g.nhac.sap + g.nhac.het ? `<button class="item" data-act="tab" data-id="nhacHan" style="width:100%;text-align:left">
+        <span class="grow">⏰ Nhắc gia hạn: <b style="color:var(--warn)">${g.nhac.sap}</b> sắp hết${g.nhac.het ? ` · <b style="color:var(--warn)">${g.nhac.het}</b> vừa hết` : ''}</span><span class="dim">›</span>
+      </button>` : ''}
       ${g.fp_cho ? `<button class="item" data-act="tab" data-id="fpOld" style="width:100%;text-align:left">
         <span class="grow">🖐 <b style="color:var(--warn)">${g.fp_cho}</b> lần máy quầy lấy lại vân tay chờ xem</span><span class="dim">›</span>
       </button>` : ''}
@@ -324,9 +336,8 @@ gymToday(g){
         <span class="grow">Lịch sử chốt ca — đăng ký, bán hàng của từng ca</span>
         <span class="dim">›</span>
       </button>
-      <button class="item" data-act="memSap" style="width:100%;text-align:left">
-        <span class="grow"><b>${g.active}</b> hội viên còn hạn
-          ${g.expiring ? `· <b style="color:var(--warn)">${g.expiring}</b> sắp hết (≤ 5 ngày)` : ''}</span>
+      <button class="item" data-act="memSap" data-loc="con" style="width:100%;text-align:left">
+        <span class="grow"><b>${g.active}</b> hội viên còn hạn</span>
         <span class="dim">›</span>
       </button>
     </div>`;
@@ -719,8 +730,12 @@ renew(m, packs, rn, groups, daTap){
      Máy chủ còn kiểm thêm số điện thoại, trùng tên — đây chỉ để khỏi bấm. */
   const camMoi = p => p.new_only && daTap && !ql;
   const noiTiep = m.left != null && m.left > 0;
-  const tuQuaHan = !noiTiep && m.od && m.od.first;
-  const start = (ql && rn.start) || (noiTiep ? m.end_date : tuQuaHan || homNay());
+  /* Lùi về lần tập quá hạn đầu tiên — trừ khi lùi về đó thì gói hết hạn ngay
+     hôm nay (vé 1 buổi, lần quá hạn đã lâu): tính từ hôm nay. Máy chủ tính
+     y như vậy. */
+  const tuQuaHan = !noiTiep && m.od && m.od.first && (!g || congNgay(m.od.first, g.days) > homNay()) ? m.od.first : '';
+  const tuDong = noiTiep ? m.end_date : tuQuaHan || homNay();
+  const start = (ql && rn.start) || tuDong;
   /* Gói HSSV mà thẻ chưa duyệt / chưa chờ duyệt thì phải chụp thẻ. */
   const tt = (m.student || {}).status || '';
   const canChup = g && g.hssv && !['ok', 'pending'].includes(tt);
@@ -744,13 +759,17 @@ renew(m, packs, rn, groups, daTap){
     <h2>${noiTiep ? 'Gia hạn gói' : 'Đăng ký gói'}</h2>
     <p class="dim" style="margin:2px 0 14px">${esc(m.name)}${m.end_date ? ' · hạn hiện tại ' + ngayDep(m.end_date) : ''}</p>
 
-    ${nhom.length > 1 ? nhom.map(x => `<h4 class="goinhom">${esc(x.ten)}</h4><div class="goi">${x.ds.map(nut).join('')}</div>`).join('')
+    ${nhom.length > 1 ? nhom.map(x => x.ds.every(camMoi)
+        /* Cả nhóm khách này không mua được (giá khách mới) thì gấp lại — đừng
+           bắt cuộn qua 8 ô xám mới tới chỗ thu tiền. */
+        ? `<details class="goikhoa"><summary>🔒 ${esc(x.ten)} <span class="dim">· khách này đã từng đăng ký</span></summary><div class="goi">${x.ds.map(nut).join('')}</div></details>`
+        : `<h4 class="goinhom">${esc(x.ten)}</h4><div class="goi">${x.ds.map(nut).join('')}</div>`).join('')
       : `<div class="goi">${ds.map(nut).join('')}</div>`}
 
     <div class="card" style="margin-top:12px">
       <div class="hai">
         <div class="field"><label>Bắt đầu từ</label>
-          <input type="date" id="rnStart" value="${esc(start)}" ${ql ? '' : 'disabled'}></div>
+          <input type="date" id="rnStart" value="${esc(start)}" data-tu="${esc(tuDong)}" ${ql ? '' : 'disabled'}></div>
         <div class="field"><label>Hết hạn</label>
           <div class="hetngay" id="rnEnd">${g ? ngayDep(congNgay(start, g.days)) : '—'}</div></div>
       </div>
@@ -765,10 +784,6 @@ renew(m, packs, rn, groups, daTap){
       ${ql ? '' : `<p class="dim" style="margin:-4px 0 12px">🔒 Giá và ngày bắt đầu theo bảng giá của quán.
         Giảm giá, khuyến mãi hay nhập bù ngày cũ thì nhờ quản lý.</p>`}
 
-      <div class="seg" style="margin-bottom:12px">
-        <button data-act="pickPay" data-m="cash" class="${rn.method === 'cash' ? 'on' : ''}">💵 Tiền mặt</button>
-        <button data-act="pickPay" data-m="transfer" class="${rn.method === 'transfer' ? 'on' : ''}">🏦 Chuyển khoản</button>
-      </div>
       <div class="field"><label>Ghi chú <span class="dim">(không bắt buộc)</span></label>
         <input id="rnNote" value="${esc(rn.note || '')}" placeholder="${ql ? 'giảm giá, khuyến mãi…' : 'ghi chú cho quản lý…'}" autocomplete="off"></div>
     </div>
@@ -796,10 +811,23 @@ renew(m, packs, rn, groups, daTap){
                 <label class="btn ghost">🖼 Chọn ảnh có sẵn<input type="file" id="camFile" accept="image/*" hidden></label></div>`}</div>`}
       </div>` : ''}
 
-    <button class="btn pri" data-act="rnSave" id="rnBtn" ${g && !khongGia && !thieuAnh ? '' : 'disabled'}>
-      ${khongGia ? 'Gói này chưa có giá — nhờ quản lý đặt giá' : thieuAnh ? 'Gửi ảnh thẻ HSSV trước rồi mới lưu'
-        : g ? `Thu ${dong(gia)} & lưu` : 'Chọn một gói ở trên'}</button>
+    <div class="rnthu${g ? ' co' : ''}">
+      ${g ? `<div class="rntom"><b>${esc(g.name)}</b><span class="dim">hết hạn <b id="rnEnd2">${ngayDep(congNgay(start, g.days))}</b></span></div>
+        <div class="seg${gia && !rn.method ? ' cho' : ''}">
+          <button data-act="pickPay" data-m="cash" class="${rn.method === 'cash' ? 'on' : ''}">💵 Tiền mặt</button>
+          <button data-act="pickPay" data-m="transfer" class="${rn.method === 'transfer' ? 'on' : ''}">🏦 Chuyển khoản</button>
+        </div>` : ''}
+      <button class="btn pri" data-act="rnSave" id="rnBtn" ${!g || khongGia || thieuAnh ? 'disabled data-khoa="1"' : gia && !rn.method ? 'disabled' : ''}>
+        ${khongGia ? 'Gói này chưa có giá — nhờ quản lý đặt giá' : thieuAnh ? 'Gửi ảnh thẻ HSSV trước rồi mới lưu'
+          : g ? Views.chuThu(gia, rn.method) : 'Chọn một gói ở trên'}</button>
+    </div>
   </div>`;
+},
+
+/* Chữ trên nút thu tiền gói. Không bật sẵn "Tiền mặt" nữa: từ 30/11 tới 18/12
+   có 163 lượt đăng ký thì 17 lượt phải sửa lại tiền mặt / chuyển khoản. */
+chuThu(gia, pt){
+  return !gia ? 'Lưu — không thu tiền' : pt ? `Thu ${dong(gia)} & lưu` : 'Khách trả tiền mặt hay chuyển khoản?';
 },
 
 /* ---------------- dịch vụ thêm: bảo lưu, cộng dồn, tặng buổi ---------------- */
@@ -1118,7 +1146,7 @@ pos(d, products, cat){
           <div class="dim">Tiền mặt trong két (máy tính)</div>
           <div class="ketso">${dong(k.expected_cash)}</div>
           <div class="dim">Ca này: thu tiền mặt ${dong(k.sales_cash + k.member_cash + (k.debt_cash || 0))} · chuyển khoản ${dong(k.transfer)}
-            ${k.income_cash ? ' · thu vào ' + dong(k.income_cash) : ''}${k.expense_cash ? ' · chi ' + dong(k.expense_cash) : ''}${k.debt_sale ? ' · 📒 ghi nợ ' + dong(k.debt_sale) : ''}</div>
+            ${k.income_cash ? ' · thu vào ' + dong(k.income_cash) : ''}${k.expense_cash ? ' · chi ' + dong(k.expense_cash) : ''}${k.debt_sale ? ' · 📒 ghi nợ ' + dong(k.debt_sale) : ''}${k.free_n ? ` · 🎁 không thu ${k.free_n} món` : ''}</div>
           ${k.last_close && k.last_close.rut ? `<div class="mdinh"><span>Tiền mặc định</span><b>${dong(k.opening_cash + (k.adjust_cash || 0))}</b>
               <span class="dim">${esc(k.last_close.who || '')} để lại ${ngayGio(k.last_close.closed_at)}${k.adjust_cash ? ' · đã chỉnh ' + soDau(k.adjust_cash) : ''}</span></div>` : ''}
           ${API.isManager() ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
@@ -1167,6 +1195,7 @@ pos(d, products, cat){
       <div class="cot cot3">
         <h3 class="muc">Trong két ca này <span class="dim">· ${d.items.length} khoản</span></h3>
         ${Views.dsKet(d.items, true)}
+        ${Views.nhamDs(d.voids, true)}
       </div>
     </div>
     <div id="gioNoi"></div>
@@ -1215,19 +1244,23 @@ dsKet(items, xoaDuoc, pg){
   const loai = {sale: '🥤', member: '🎫', expense: '−', income: '+', adjust: '✏️', check: '🔁', debtpay: '📒'};
   const tien = r => r.method === 'debt' && r.type === 'sale'
     ? `<span class="tienkh ghino">${dong(r.amount)}<i>chưa thu</i></span>`
+    : r.method === 'free' ? `<span class="tienkh mien">0đ<i>trị giá ${dong(r.value)}</i></span>`
     : r.type === 'check' || r.type === 'adjust'
     ? (r.amount ? `<span class="tienkh ${r.amount < 0 ? 'am' : ''}">${r.amount > 0 ? '+' : '−'}${dong(Math.abs(r.amount))}</span>` : '')
     : `<span class="tienkh ${r.amount < 0 ? 'am' : ''}">${r.amount < 0 ? '−' + dong(-r.amount) : dong(r.amount)}</span>`;
   const dong1 = r => `<div class="item${r.type === 'check' ? ' nhanca' : ''}">
-      <span class="loai">${loai[r.type]}</span>
+      <span class="loai">${r.method === 'free' ? '🎁' : loai[r.type]}</span>
       <div class="grow">
         <b>${esc(r.what)}</b>
         <div class="dim">${gioPhut(r.at)} · ${esc(r.who || '')}${r.type === 'sale' || r.type === 'member' || r.type === 'debtpay' ? ' · ' + PT[r.method] : ''}
           ${nutDoiPt(xoaDuoc && r.type === 'member' && r.amount > 0 && (r.method === 'cash' || r.method === 'transfer'), r.id, r.method)}
+          ${xoaDuoc && (r.type === 'sale' || r.type === 'debtpay') && r.amount > 0 && (r.method === 'cash' || r.method === 'transfer')
+            ? `<button class="lienket nhamnut" data-act="ketPt" data-type="${r.type}" data-id="${r.id}" data-at="${r.at}" data-m="${r.method === 'cash' ? 'transfer' : 'cash'}">đổi sang ${r.method === 'cash' ? 'chuyển khoản' : 'tiền mặt'}</button>` : ''}
+          ${xoaDuoc ? Views.nhamNut(r) : ''}
           ${pg && r.type === 'member' && !r.pg_ok ? '<span class="badge warn">chưa thấy trên piGym</span>' : ''}</div>
       </div>
       ${tien(r)}
-      ${xoaDuoc && r.can_del ? `<button class="xoa" data-act="ketXoa" data-type="${r.type}" data-id="${r.id}" title="Huỷ khoản này">×</button>` : ''}
+      ${xoaDuoc && r.can_del ? `<button class="xoa" data-act="ketXoa" data-type="${r.type}" data-id="${r.id}" data-at="${r.at}" title="Huỷ khoản này">×</button>` : ''}
     </div>`;
   if (!theoMuc) return nut + `<div class="list">${items.map(dong1).join('')}</div>`;
   const MUC = [['adjust', '✏️ Chỉnh tiền đầu ca'], ['sale', '🥤 Bán hàng'], ['member', '🎫 Gói tập & dịch vụ'],
@@ -1256,7 +1289,7 @@ noDs(rows){
       <small>${r.debt ? 'nợ ' + tienK(r.debt) : 'không nợ'}${r.debt_limit ? ' / ' + tienK(r.debt_limit) : ''}${r.debt_ok ? '' : ' · chưa bật'}</small></button>`).join('');
 },
 
-gioHang(products, cart, method, no, noDs){
+gioHang(products, cart, method, no, noDs, ai, goiY){
   const dong1 = Object.keys(cart).map(id => {
     const p = products.find(x => x.id === Number(id));
     return p ? {p, sl: cart[id]} : null;
@@ -1271,11 +1304,20 @@ gioHang(products, cart, method, no, noDs){
       <button class="nutsl" data-act="posQty" data-id="${x.p.id}" data-d="1">+</button>
       <span class="tienkh">${dong(x.p.price * x.sl)}</span>
     </div>`).join('')}
-    <div class="seg" style="margin:12px 0">
-      <button data-act="posPay" data-m="cash" class="${method === 'cash' ? 'on' : ''}">💵 Tiền mặt</button>
-      <button data-act="posPay" data-m="transfer" class="${method === 'transfer' ? 'on' : ''}">🏦 Chuyển khoản</button>
-      <button data-act="posPay" data-m="debt" class="${method === 'debt' ? 'on warn' : ''}">📒 Ghi nợ</button>
-    </div>
+    ${method === 'debt' || method === 'free' ? `<div class="row giokieu"><b class="grow">${method === 'debt' ? '📒 Ghi nợ' : '🎁 Không thu tiền'}</b>
+      <button class="lienket" data-act="posPay" data-m="cash">‹ Thu tiền như thường</button></div>`
+    /* Hai nút thu thẳng: khách trả kiểu nào bấm kiểu đó là xong, không phải
+       chọn trước rồi mới bấm Thu (gần nửa số đơn là chuyển khoản). */
+    : `<div class="haithu">
+        <button class="btn tm" data-act="posSell" data-m="cash"><small>💵 Tiền mặt</small>Thu ${dong(tong)}</button>
+        <button class="btn pri" data-act="posSell" data-m="transfer"><small>🏦 Chuyển khoản</small>Thu ${dong(tong)}</button>
+      </div>
+      <div class="giophu">
+        <button class="btn ghost nho" data-act="posClear">Bỏ hết</button>
+        <button class="btn ghost nho" data-act="posPay" data-m="debt">📒 Ghi nợ</button>
+        <button class="btn ghost nho" data-act="posPay" data-m="free">🎁 Không thu</button>
+      </div>`}
+    ${method === 'free' ? Views.mienGio(ai || '', goiY || []) : ''}
     ${method === 'debt' ? `<div class="nochon">${no
       ? `<div class="row" style="gap:8px"><span class="grow">Ghi nợ cho <b>${esc(no.name)}</b>
           <span class="dim">· đang nợ ${dong(no.debt)}${no.debt_limit ? ' / hạn mức ' + dong(no.debt_limit) : ''}</span></span>
@@ -1283,11 +1325,8 @@ gioHang(products, cart, method, no, noDs){
         ${no.debt_limit && no.debt + tong > no.debt_limit ? `<p class="canhchu" style="margin:6px 0 0">Ghi thêm ${dong(tong)} là quá hạn mức ${dong(no.debt_limit)}.</p>` : ''}`
       : `<input id="noTim" class="o" placeholder="Gõ tên khách quen được ghi nợ…" autocomplete="off">
         <div class="slots" id="noDs">${Views.noDs(noDs)}</div>`}</div>` : ''}
-    <div class="row">
-      <button class="btn ghost nho" data-act="posClear">Bỏ hết</button>
-      ${method === 'debt' ? `<button class="btn pri grow" data-act="posSell" ${no ? '' : 'disabled'}>${no ? `Ghi nợ ${dong(tong)}` : 'Chọn khách ghi nợ'}</button>`
-        : `<button class="btn pri grow" data-act="posSell">Thu ${dong(tong)}</button>`}
-    </div>
+    ${method === 'debt' ? `<button class="btn pri" data-act="posSell" ${no ? '' : 'disabled'}>${no ? `Ghi nợ ${dong(tong)}` : 'Chọn khách ghi nợ'}</button>`
+      : method === 'free' ? `<button class="btn pri" data-act="posSell" ${ai ? '' : 'disabled'}>${esc(App.nutMien())}</button>` : ''}
   </div>`;
 },
 
@@ -1301,10 +1340,12 @@ dongDc(k){
 /* Ô chỉnh tiền đầu ca (chủ / quản lý, làm từ xa được). Gõ số tiền đầu ca
    ĐÚNG — máy tự tính khoản chênh và ghi một dòng vào két. */
 dcKet(k){
-  const cu = k.opening_cash + (k.adjust_cash || 0);
+  /* Đã nhận ca thì số đầu ca là số người nhận đếm được (kể cả khoản lệch). */
+  const cu = k.opening_cash + (k.adjust_cash || 0) + (k.open_adjust || 0);
   const r = k.received;
+  const vi = [k.adjust_cash ? 'đã chỉnh ' + soDau(k.adjust_cash) : '', k.open_adjust ? 'lệch lúc nhận ca ' + soDau(k.open_adjust) : ''].filter(Boolean);
   return `<div class="dcket">
-    <div class="kdong"><span>Tiền đầu ca đang tính${k.adjust_cash ? ` <span class="dim">(để lại ${dong(k.opening_cash)}, đã chỉnh ${soDau(k.adjust_cash)})</span>` : ''}</span><b>${dong(cu)}</b></div>
+    <div class="kdong"><span>Tiền đầu ca đang tính${vi.length ? ` <span class="dim">(để lại ${dong(k.opening_cash)}, ${vi.join(', ')})</span>` : ''}</span><b>${dong(cu)}</b></div>
     <div class="field"><label>Tiền đầu ca đúng là</label>
       <div class="otien"><input id="dcTien" class="sotien" inputmode="numeric" placeholder="gõ 510 là 510.000" data-cu="${cu}"></div></div>
     <div class="field"><label>Lý do <span class="dim">(không bắt buộc)</span></label>
@@ -1334,6 +1375,8 @@ bangKet(k){
     ${d('= Tiền mặt phải có', dong(k.expected_cash), 'tong')}
     ${d('Chuyển khoản — đối chiếu app ngân hàng', dong(k.sales_transfer + k.member_transfer + (k.debt_transfer || 0)), 'ck')}
     ${k.debt_sale ? d('📒 Bán ghi nợ — chưa thu tiền, không có trong két', dong(k.debt_sale)) : ''}
+    ${k.free_n ? d(`🎁 Không thu tiền — ${k.free_n} món, không có trong két`, 'trị giá ' + dong(k.free_value)) : ''}
+    ${k.void_n ? d(`🙋 Đã báo nhầm ${k.void_n} khoản — bỏ ra, không tính`, dong(k.void_sum)) : ''}
   </div>`;
 },
 
@@ -1631,8 +1674,14 @@ gcDone(r){
 },
 
 /* ---------------- doanh thu (chủ) ---------------- */
+/* Nút "Xem đủ …" dưới một danh sách đã gấp bớt. */
+nutHet(tong, hien, ten){
+  return tong > hien ? `<button class="btn ghost nho xemhet" data-act="xemHet">Xem đủ ${tong} ${ten} ▾</button>` : '';
+},
+
 revenue(d){
   const t = d.total;
+  const ngay = d.days.slice().sort((a, b) => a.date < b.date ? 1 : -1);      /* mới nhất lên đầu */
   return `<div class="wrap wide">
     <div class="row" style="margin-bottom:12px">
       <h2 class="grow">Doanh thu</h2>
@@ -1649,9 +1698,21 @@ revenue(d){
     ${d.debt_open ? `<button class="item" data-act="tab" data-id="debts" style="width:100%;text-align:left;margin-bottom:12px">
         <span class="grow">📒 Khách đang nợ tổng <b class="nodo">${dong(d.debt_open)}</b></span><span class="dim">Công nợ ›</span></button>` : ''}
 
+    <h3 class="muc">Theo ngày</h3>
+    <div class="tblwrap card theongay" style="padding:0"><table>
+      <thead><tr><th>Ngày</th><th class="num">Gói tập</th><th class="num">Bán hàng</th><th class="num">Chi</th>
+        <th class="num">Tiền mặt</th><th class="num">CK</th></tr></thead>
+      <tbody>${d.days.length ? ngay.map((n, i) => `<tr${i < 10 ? '' : ' hidden'}><td>${thuCua(n.date)} ${ngayNgan(n.date)}</td>
+        <td class="num">${tienK(n.member)}</td><td class="num">${tienK(n.sale)}</td>
+        <td class="num">${n.expense ? tienK(n.expense) : ''}</td>
+        <td class="num">${tienK(n.cash)}</td><td class="num">${tienK(n.transfer)}</td></tr>`).join('')
+        : '<tr><td colspan="6" class="muted">Chưa có số liệu.</td></tr>'}</tbody>
+    </table></div>
+    ${Views.nutHet(ngay.length, 10, 'ngày')}
+
     <div class="row" style="margin:18px 0 8px"><h3 class="muc grow" style="margin:0">Giao ca</h3>
       <button class="btn ghost nho" data-act="cdMo">Xem theo ngày ›</button></div>
-    <div class="list">${d.closes.length ? d.closes.map(c => `<button class="item" data-act="closeOpen" data-id="${c.id}" style="width:100%;text-align:left">
+    <div class="list">${d.closes.length ? d.closes.map((c, i) => `<button class="item" data-act="closeOpen" data-id="${c.id}" style="width:100%;text-align:left"${i < 5 ? '' : ' hidden'}>
         <div class="grow"><b>${c.rut ? '💵 Rút két' : 'Ca ' + esc(c.shift_name || '?')} · ${thuCua(c.work_date)} ${ngayNgan(c.work_date)}</b>
           <div class="dim">${c.rut ? `${esc(c.who || '')} rút ${gioPhut(c.closed_at)} · mang về ${dong(c.counted_cash - c.handover_cash)} · để lại ${dong(c.handover_cash)}`
             : `${esc(c.who || '')} chốt ${gioPhut(c.closed_at)}${c.counted_cash !== c.handover_cash ? ' · nộp ' + dong(c.counted_cash - c.handover_cash) : ''}`}</div>
@@ -1661,24 +1722,16 @@ revenue(d){
         <div class="dauhieu">${lechTien(c.diff, true)}${c.item_diff ? `<span class="badge warn">${c.item_diff} món</span>` : ''}</div>
         <span class="dim">›</span>
       </button>`).join('') : '<div class="item"><span class="muted">Tháng này chưa chốt ca nào.</span></div>'}</div>
-
-    <h3 class="muc">Theo ngày</h3>
-    <div class="tblwrap card" style="padding:0"><table>
-      <thead><tr><th>Ngày</th><th class="num">Gói tập</th><th class="num">Bán hàng</th><th class="num">Chi</th>
-        <th class="num">Tiền mặt</th><th class="num">CK</th></tr></thead>
-      <tbody>${d.days.length ? d.days.map(n => `<tr><td>${thuCua(n.date)} ${ngayNgan(n.date)}</td>
-        <td class="num">${tienK(n.member)}</td><td class="num">${tienK(n.sale)}</td>
-        <td class="num">${n.expense ? tienK(n.expense) : ''}</td>
-        <td class="num">${tienK(n.cash)}</td><td class="num">${tienK(n.transfer)}</td></tr>`).join('')
-        : '<tr><td colspan="6" class="muted">Chưa có số liệu.</td></tr>'}</tbody>
-    </table></div>
+    ${Views.nutHet(d.closes.length, 5, 'lần giao ca')}
 
     <h3 class="muc">Hàng bán được</h3>
-    <div class="list">${d.products.length ? d.products.map(p => `<div class="item">
+    <div class="list">${d.products.length ? d.products.map((p, i) => `<div class="item"${i < 8 ? '' : ' hidden'}>
         <div class="grow"><b>${esc(p.name)}</b><div class="dim">${p.qty} cái</div></div>
         <div style="text-align:right"><b>${dong(p.revenue)}</b>
           <div class="dim">${p.profit == null ? 'chưa khai giá nhập' : 'lãi ' + dong(p.profit)}</div></div>
       </div>`).join('') : '<div class="item"><span class="muted">Chưa bán món nào.</span></div>'}</div>
+    ${Views.nutHet(d.products.length, 8, 'món')}
+    ${Views.mienThang(d.free)}
   </div>`;
 },
 
@@ -1734,6 +1787,7 @@ closeView(d){
 
     <h3 class="muc">Các khoản trong ca</h3>
     ${Views.dsKet(d.items, false, c.pg_count >= 0)}
+    ${Views.nhamDs(d.voids)}
   </div>`}`;
 },
 
@@ -1745,7 +1799,8 @@ closeDay(d){
   const tat = d.closes.concat(d.open ? [d.open] : []);
   const cong = f => tat.reduce((s, c) => s + f(c), 0);
   const tGoi = cong(c => c.member_cash + c.member_transfer);
-  const tBan = cong(c => c.sales_cash + c.sales_transfer);
+  /* Kể cả hàng bán ghi nợ — cùng cách tính với Doanh thu và khung từng ca. */
+  const tBan = cong(c => c.detail.products.reduce((s, x) => s + x.total, 0));
   const tChi = cong(c => c.expense_cash);
   const nGoi = cong(c => c.detail.memberships.filter(x => x.kind === 'goi').length);
   const nop  = d.closes.reduce((s, c) => s + c.counted_cash - c.handover_cash, 0);
@@ -1783,7 +1838,14 @@ closeDay(d){
           <span class="tienkh">+${dong(x.amount)}</span></div>`).join('')) : '')
       + (t.expenses.length ? khung('c-chi', '− Chi từ két', dong(t.expenses.reduce((s, x) => s + x.amount, 0)),
         t.expenses.map(x => `<div class="ctdong"><span class="grow">${esc(x.reason)} <i>${gioPhut(x.at)} · ${esc(x.who || '')}</i></span>
-          <span class="tienkh am">−${dong(x.amount)}</span></div>`).join('')) : '');
+          <span class="tienkh am">−${dong(x.amount)}</span></div>`).join('')) : '')
+      + ((t.free_sales || []).length ? khung('c-no', '🎁 Không thu tiền', 'trị giá ' + dong(t.free_sales.reduce((s, x) => s + x.value, 0)),
+        t.free_sales.map(x => `<div class="ctdong"><span class="grow"><b>${esc(x.to)}</b> · ${esc(x.what)} <i>${gioPhut(x.at)} · ${esc(x.who || '')}</i></span>
+          <span class="tienkh">0đ<i>trị giá ${dong(x.value)}</i></span></div>`).join('')) : '')
+      + ((t.voids || []).length ? khung('c-chi', '🙋 Quầy báo nhầm', t.voids.length + ' khoản · không tính vào két',
+        t.voids.map(x => `<div class="ctdong"><span class="grow"><span class="${x.status === 'back' ? '' : 'gach'}">${esc(x.what)}</span>
+            <i>${gioPhut(x.at)} · ${esc(x.holder || '')} · ${esc(x.reason)}${x.status === 'pending' ? ' · chờ xem' : x.status === 'back' ? ' · đã trả về' : ' · đã đồng ý huỷ'}</i></span>
+          <span class="tienkh">${dong(x.amount)}</span></div>`).join('')) : '');
   };
 
   const the = c => {
@@ -1793,7 +1855,7 @@ closeDay(d){
           <div class="dim">${esc(c.who || '')} rút ${gioPhut(c.closed_at)}</div></div>
         <div class="dauhieu">${lechTien(c.diff, true)}</div>
       </div>
-      ${c.detail.memberships.length || c.detail.sales_n || c.detail.expenses.length || (c.detail.incomes || []).length || (c.detail.adjusts || []).length ? phan(c) : ''}
+      ${c.detail.memberships.length || c.detail.sales_n || (c.detail.free_sales || []).length || (c.detail.voids || []).length || (c.detail.debt_pays || []).length || (c.detail.debt_sales || []).length || c.detail.expenses.length || (c.detail.incomes || []).length || (c.detail.adjusts || []).length ? phan(c) : ''}
       <div class="ctphan c-ket">
         <div class="ctmuc"><b>💵 Két</b><span></span></div>
         <div class="kdong"><span>Phải có · đếm được</span><b>${dong(c.expected_cash)} · ${dong(c.counted_cash)}</b></div>
@@ -2068,7 +2130,7 @@ Object.assign(App, {
         view.innerHTML = Views.vanTay();
         break;
       case 'saoLuu': {
-        if (!API.user || API.user.role !== 'owner'){ this.tab = 'more'; return this.render(); }
+        if (!API.user || API.user.role !== 'owner'){ this.tab = 'more'; return this._render(); }
         view.innerHTML = Views.saoLuu(await API.call('backup_list'));
         break;
       }
@@ -2318,11 +2380,15 @@ Object.assign(App, {
     });
     const cap = () => {
       const g = this.data.packs.find(p => p.id === this.rn.pid);
+      if (!g) return;
       const s = document.getElementById('rnStart').value;
-      const gia = doiTien(document.getElementById('rnPrice').value);
-      document.getElementById('rnEnd').textContent = g && s ? ngayDep(congNgay(s, g.days)) : '—';
+      const o = document.getElementById('rnPrice').value.trim();
+      const gia = o === '' ? g.price : doiTien(o);          /* bỏ trống = thu đúng giá gói */
+      document.getElementById('rnEnd').textContent = document.getElementById('rnEnd2').textContent = s ? ngayDep(congNgay(s, g.days)) : '—';
       const b = document.getElementById('rnBtn');
-      if (g && !b.disabled) b.textContent = `Thu ${dong(gia)} & lưu`;   /* nút khoá (thiếu ảnh / chưa giá) giữ nguyên chữ */
+      if (b.dataset.khoa) return;                           /* thiếu ảnh / chưa có giá: giữ nguyên chữ */
+      b.disabled = !!gia && !this.rn.method;
+      b.textContent = Views.chuThu(gia, this.rn.method);
     };
     ['rnStart', 'rnPrice'].forEach(id => document.getElementById(id).addEventListener('input', cap));
     /* Rời ô tiền thì viết lại cho rõ: gõ "265" thấy ngay thành "265.000". */
@@ -2335,7 +2401,7 @@ Object.assign(App, {
   docRenew(){
     const s = document.getElementById('rnStart');
     if (!s) return;
-    this.rn.start = s.value;
+    this.rn.start = s.value === s.dataset.tu ? '' : s.value;      /* '' = để máy tính, đổi gói thì tính lại */
     this.rn.note  = document.getElementById('rnNote').value;
     const p = document.getElementById('rnPrice').value.trim();
     this.rn.price = p === '' ? null : doiTien(p);
@@ -2352,9 +2418,8 @@ Object.assign(App, {
     const box = document.getElementById('anhCam');
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
       return toast('Máy này không mở được camera — bấm "Chọn ảnh"', 'warn');
-    this.tatCam();
     try{
-      this._cam = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'user', width: {ideal: 1280}}, audio: false});
+      if (!await this.moLuong({facingMode: 'user', width: {ideal: 1280}}, 'anhCam')) return;
     }catch(e){ return toast('Không mở được camera (chưa cho phép hoặc không có) — bấm "Chọn ảnh"', 'warn'); }
     box.innerHTML = `<video id="anhVid" class="anhcam" autoplay playsinline muted></video>
       <div class="row" style="gap:8px"><button class="btn ghost nho" data-act="anhThoi">Thôi</button>
@@ -2378,14 +2443,27 @@ Object.assign(App, {
 
   /* Camera chụp thẻ HSSV (webcam máy quầy / camera điện thoại). */
   tatCam(){
+    this._luotCam = (this._luotCam || 0) + 1;      /* lượt đang xin quyền dở cũng bỏ */
     if (this._cam){ this._cam.getTracks().forEach(t => t.stop()); this._cam = null; }
+  },
+  /* Xin luồng hình. Bấm đúp, hoặc rời màn trong lúc máy còn hỏi quyền, thì
+     luồng về muộn phải tắt ngay — không thì đèn camera sáng mãi. */
+  async moLuong(video, idKhung){
+    this.tatCam();
+    const luot = this._luotCam;
+    const s = await navigator.mediaDevices.getUserMedia({video, audio: false});
+    if (luot !== this._luotCam || !document.getElementById(idKhung)){
+      s.getTracks().forEach(t => t.stop());
+      return null;
+    }
+    return this._cam = s;
   },
   async moCam(){
     const box = document.getElementById('camBox');
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
       return toast('Máy này không mở được camera — bấm "Chọn ảnh có sẵn"', 'warn');
     try{
-      this._cam = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: {ideal: 1920}}, audio: false});
+      if (!await this.moLuong({facingMode: 'environment', width: {ideal: 1920}}, 'camBox')) return;
     }catch(e){ return toast('Không mở được camera (chưa cho phép hoặc không có) — bấm "Chọn ảnh có sẵn"', 'warn'); }
     box.innerHTML = `<video id="camVid" class="anhthe" autoplay playsinline muted></video>
       <div class="row" style="gap:8px"><button class="btn ghost nho" data-act="camThoi">Thôi</button>
@@ -2451,13 +2529,15 @@ Object.assign(App, {
   },
 
   async luuHoiVien(form, chiLuu, force){
+    if (this._dangLuuKh) return;            /* bấm đúp là ra hai hồ sơ */
     const f = new FormData(form);
     const m = {name: f.get('name'), phone: f.get('phone'), fp_code: f.get('fp_code'), note: f.get('note')};
     const cu = this.memEditing || {};
     /* Số đã che mà để trống = giữ số cũ, đừng gửi lên kẻo xoá mất. */
     if (cu.phone_hidden && !String(m.phone || '').trim()) delete m.phone;
+    this._dangLuuKh = true;
     try{
-      const r = await API.call('member_save', Object.assign({id: cu.id || 0, force: !!force}, m));
+      const r = await API.callMotLan('member_save', Object.assign({id: cu.id || 0, force: !!force}, m), this.phieuKh);
       this.memDup = null;
       this.memId = r.id;
       this.msSua = 0;
@@ -2474,7 +2554,7 @@ Object.assign(App, {
         return this.render();
       }
       toast(e.message, 'bad');
-    }
+    }finally{ this._dangLuuKh = false; }
   },
 
   /* Chấm công vào xong thì mở luôn màn nhận ca (nếu đang trong giờ nhận và
@@ -2506,11 +2586,27 @@ Object.assign(App, {
 
   /* Bảng gói kèm thứ tự mục. Giữ trong this.data cho tới khi có người sửa
      bảng giá (wireLuuO xoá đi). */
-  async layGoi(){
-    if (this.data.packs) return;
+  /* moi = mở phiếu thu tiền: luôn hỏi lại bảng giá. Máy quầy mở trang suốt
+     nhiều ngày — chủ đổi giá mà quầy vẫn thu giá cũ thì két thiếu tiền. */
+  async layGoi(moi){
+    if (this.data.packs && !moi) return;
     const r = await API.call('packages');
     this.data.packs = r.rows;
     this.data.packGroups = r.groups || [];
+  },
+
+  /* Thu tiền không xong. Giá vừa đổi → lấy giá mới, vẽ lại phiếu cho người
+     bán nhìn số đúng. Lần bấm trước thật ra đã lưu → mở chỗ có danh sách. */
+  async loiThu(e, el, ve){
+    const ma = e.data && e.data.code;
+    if (ma === 'gia_doi'){
+      try{ await this.layGoi(true); }catch(_){}
+      if (this.rn) this.rn.price = null;
+      if (this.dv) this.dv.price = null;
+      ve();
+    } else if (ma === 'da_luu') this.go(ve === this.veGio ? 'pos' : 'member');
+    else if (el) el.disabled = false;
+    toast(e.message, ma ? 'warn' : 'bad');
   },
 
   /* Máy quầy chưa nhận ca thì chưa thu tiền gói được — báo ngay lúc bấm,
@@ -2527,12 +2623,12 @@ Object.assign(App, {
 
   async batDauGiaHan(m){
     if (!await this.daNhanCa()) return false;
-    await this.layGoi();
+    try{ await this.layGoi(true); }catch(e){ toast(e.message, 'bad'); return false; }
     /* Chọn sẵn gói khách đang dùng — người gia hạn gần như luôn lấy lại
        đúng gói cũ. Khách mới thì chưa chọn gì, để lễ tân phải bấm. */
     /* Gói giá khách mới thì không chọn sẵn: đã dùng rồi là không mua lại được. */
     const cu = m && this.data.packs.find(p => p.kind === 'goi' && p.name === m.package_name && !p.new_only);
-    this.rn = {pid: cu ? cu.id : 0, start: '', price: null, method: 'cash', note: ''};
+    this.rn = {pid: cu ? cu.id : 0, start: '', price: null, method: '', note: ''};
     this.go('renew');
   },
 
@@ -2545,7 +2641,8 @@ Object.assign(App, {
     const box = document.getElementById('cart');
     if (!box) return;
     const sp = this.data.products || [];
-    box.innerHTML = Views.gioHang(sp, this.cart, this.posMethod, this.posNo, this.noDs);
+    box.innerHTML = Views.gioHang(sp, this.cart, this.posMethod, this.posNo, this.noDs, this.posTo, (this.data.pos || {}).free_who);
+    if (this.posMethod === 'free') this.noiMien();
     const tim = document.getElementById('noTim');
     if (tim) tim.addEventListener('input', () => {
       clearTimeout(this._noHen);
@@ -2574,24 +2671,59 @@ Object.assign(App, {
     }
   },
 
+  /* Đơn đang trên đường gửi thì giỏ đứng yên: bấm thêm món lúc này là món đó
+     không vào đơn, mà gửi xong giỏ xoá sạch — khách cầm hàng, sổ không ghi. */
+  gioKhoa(){
+    if (this._dangBan) toast('Đang lưu đơn vừa bấm — chờ một giây', 'warn');
+    return !!this._dangBan;
+  },
+
+  /* Chỉ vẽ lại khi người dùng vẫn còn ở màn đó. Đã sang màn khác gõ dở thì
+     vẽ lại là mất chữ của họ. */
+  veLai(tab){ return this.tab === tab ? this.render() : Promise.resolve(); },
+
   async ban(el){
+    if (this._dangBan) return;
     const items = Object.keys(this.cart).map(id => ({id: Number(id), qty: this.cart[id]}));
     if (!items.length) return;
+    const pt = el.dataset.m || this.posMethod;          /* nút "Tiền mặt" / "Chuyển khoản" mang sẵn cách trả */
+    const no = pt === 'debt';
+    if (no && !this.posNo) return toast('Chọn khách ghi nợ', 'warn');
+    const mien = pt === 'free';
+    if (mien && !this.posTo) return toast('Chọn ai lấy hàng', 'warn');
     el.disabled = true;
+    this._dangBan = true;
+    const khung = document.getElementById('cart');
+    if (khung) khung.classList.add('khoa');
     try{
-      const no = this.posMethod === 'debt';
-      if (no && !this.posNo){ el.disabled = false; return toast('Chọn khách ghi nợ', 'warn'); }
-      const r = await API.call('sale_add', {items, method: this.posMethod, member_id: no ? this.posNo.id : undefined});
+      const r = await API.callMotLan('sale_add', {items, method: pt, member_id: no ? this.posNo.id : undefined,
+                                            free_to: mien ? this.posTo : undefined,
+                                            expect: this.data.products.reduce((s, p) => s + (this.cart[p.id] || 0) * p.price, 0)}, this.phieu);
       this.cart = {};
       this.posMethod = 'cash';
-      this.posNo = null; this.noDs = null;
-      toast(no ? `Đã ghi nợ ${dong(r.total)} cho ${r.member} — tổng nợ ${dong(r.debt)}` : `Đã thu ${dong(r.total)}`, 'ok');
-      this.render();
+      this.posNo = null; this.noDs = null; this.posTo = '';
+      this._dangBan = false;
+      if (this.tab === 'pos') this.veGio();
+      toast(mien ? `Đã ghi ${r.free_to} lấy, không thu tiền (trị giá ${dong(r.value)})` : no ? `Đã ghi nợ ${dong(r.total)} cho ${r.member} — tổng nợ ${dong(r.debt)}` : `Đã thu ${dong(r.total)} ${pt === 'cash' ? 'tiền mặt' : 'chuyển khoản'}`, 'ok');
+      this.veLai('pos');
     }catch(e){
-      el.disabled = false;
-      toast(e.message, 'bad');
+      this._dangBan = false;
+      /* Đã lưu từ lần bấm trước: bỏ giỏ, tải lại để thấy đơn đó trong danh
+         sách. Giá vừa đổi / món vừa ẩn: tải lại quầy, giữ nguyên giỏ. */
+      const ma = e.data && e.data.code;
+      if (ma === 'da_luu') this.cart = {};
+      if (ma === 'da_luu' || ma === 'gia_doi') await this.veLai('pos');
+      else el.disabled = false;
+      toast(e.message, ma === 'da_luu' || ma === 'gia_doi' ? 'warn' : 'bad');
+    }finally{
+      this._dangBan = false;
+      const k = document.getElementById('cart');
+      if (k) k.classList.remove('khoa');
     }
   },
+
+  /* Mã phiếu của từng việc thu tiền đang mở — xem API.callMotLan. */
+  phieu: {}, phieuNo: {}, phieuChi: {}, phieuKho: {}, phieuKh: {},
 
   /* ---------------- giao ca ---------------- */
 
@@ -2926,7 +3058,7 @@ Object.assign(App, {
       /* memLuuY giữ chế độ đang xem: '' | 'luuy' | 'no' (tên cũ, giờ không chỉ là lưu ý). */
       memMode: () => { this.memLuuY = ['luuy', 'no'].includes(el.dataset.m) ? el.dataset.m : ''; this.memQ = ''; this.render(); },
       memLoc:  () => { this.memLoc = el.dataset.loc; this.render(); },
-      memSap:  () => { this.memQ = ''; this.memLuuY = ''; this.memLoc = 'sap'; this.go('members'); },
+      memSap:  () => { this.memQ = ''; this.memLuuY = ''; this.memLoc = el.dataset.loc || 'sap'; this.go('members'); },
       memOpen: () => { this.memId = id; this.msSua = 0; this.memDup = null; this.go('member'); },
       memBack: () => this.go('member'),
       memNew:  () => {
@@ -3039,7 +3171,7 @@ Object.assign(App, {
       },
       memAddon: async () => {
         if (!await this.daNhanCa()) return;
-        await this.layGoi();
+        try{ await this.layGoi(true); }catch(e){ return toast(e.message, 'bad'); }
         const dau = this.data.packs.find(p => p.kind !== 'goi');
         this.dv = {pid: dau ? dau.id : 0, days: null, price: null, method: 'cash', note: '', from: ''};
         this.go('addon');
@@ -3058,17 +3190,19 @@ Object.assign(App, {
         const g = document.getElementById('msGoi'), gia = document.getElementById('msGia'), ch = document.getElementById('msChenh');
         if (gia && !gia.value.trim()) return toast('Chưa nhập số tiền', 'bad');
         try{
-          await API.call('membership_save', {id, start_date: document.getElementById('msStart').value,
+          const r = await API.call('membership_save', {id, start_date: document.getElementById('msStart').value,
                                              end_date: document.getElementById('msEnd').value,
                                              package_id: g ? Number(g.value) : 0,
                                              ...(gia ? {price: gia.value.trim() === '0' ? 0 : doiTien(gia.value)} : {}),
                                              chenh: ch ? ch.value : ''});
-          this.msSua = 0; this.data.packs = null; toast('Đã lưu', 'ok'); this.render();
+          this.msSua = 0; this.data.packs = null;
+          toast(r.shifted ? `Đã lưu — dời theo ${r.shifted} gói mua nối sau` : 'Đã lưu', 'ok'); this.render();
         }catch(e){ toast(e.message, 'bad'); }
       },
       msDel: async () => {
         if (!this.hoiLai(el, '✓?', '×')) return;
-        try{ await API.call('membership_del', {id}); toast('Đã xoá', 'ok'); this.render(); }
+        try{ const r = await API.call('membership_del', {id});
+             toast(r.shifted ? `Đã xoá — dời lại ${r.shifted} gói mua nối sau` : 'Đã xoá', 'ok'); this.render(); }
         catch(e){ toast(e.message, 'bad'); }
       },
       holdEnd: async () => {
@@ -3081,6 +3215,8 @@ Object.assign(App, {
         if (this.rn.pid !== id) this.rn.price = null;   /* đổi gói thì lấy giá của gói mới */
         this.rn.pid = id;
         this.veRenew();
+        const the = document.getElementById('camBox');       /* gói HSSV: đưa chỗ gửi ảnh thẻ vào giữa màn */
+        if (the) the.scrollIntoView({block: 'center', behavior: 'smooth'});
       },
       pickPay: () => { this.docRenew(); this.rn.method = el.dataset.m; this.veRenew(); },
       rnSave: async () => {
@@ -3088,18 +3224,21 @@ Object.assign(App, {
         const g = this.data.packs.find(p => p.id === this.rn.pid);
         if (!g) return toast('Chọn gói trước', 'warn');
         const tienO = document.getElementById('rnPrice').value.trim();
+        if (!this.rn.method && (tienO === '' ? g.price : this.rn.price)) return toast('Khách trả tiền mặt hay chuyển khoản?', 'warn');
+        const hv = this.memId;
         el.disabled = true;
         try{
-          const r = await API.call('membership_add', {
+          const r = await API.callMotLan('membership_add', {
             member_id: this.memId, package_id: g.id, start_date: this.rn.start,
             price: tienO === '' ? undefined : this.rn.price, free: tienO === '0',
-            method: this.rn.method, note: this.rn.note, card_photo: g.hssv && this.rn.card ? this.rn.card : undefined,
+            method: this.rn.method || 'cash', note: this.rn.note, card_photo: g.hssv && this.rn.card ? this.rn.card : undefined,
             card_zalo: g.hssv && !this.rn.card && this.rn.zalo ? 1 : undefined
-          });
+          }, this.rn);
           this.rn.card = null; this.rn.zalo = false;
-          toast(`Đã lưu — hết hạn ${ngayDep(r.end_date)}`, 'ok');
-          this.go('member');
-        }catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+          toast(`${r.price ? 'Đã thu ' + dong(r.price) : 'Đã lưu, không thu tiền'} — hết hạn ${ngayDep(r.end_date)}`, 'ok');
+          /* Mạng chậm, người ta đã sang màn khác thì đừng kéo về hồ sơ. */
+          if (this.tab === 'renew' && this.memId === hv) this.go('member');
+        }catch(e){ this.loiThu(e, el, () => { if (this.tab === 'renew' && this.memId === hv) this.veRenew(); }); }
       },
       pickDv: () => {
         this.docAddon();
@@ -3113,17 +3252,18 @@ Object.assign(App, {
         const g = this.data.packs.find(p => p.id === this.dv.pid);
         const chu = this.dv.days != null ? this.dv.days : String(g.days);
         if (!soNgay(chu)) return toast('Nhập số ngày', 'warn');
+        const hv = this.memId;
         el.disabled = true;
         try{
-          const r = await API.call('service_add', {
+          const r = await API.callMotLan('service_add', {
             member_id: this.memId, package_id: g.id, days: chu,
             hold_from: g.kind === 'baoluu' ? (this.dv.from || homNay()) : undefined,
             price: this.dv.price || 0, method: this.dv.method, note: this.dv.note
-          });
+          }, this.dv);
           toast(g.kind === 'baoluu' ? `Đã bảo lưu ${r.days} ngày — hạn mới ${ngayDep(r.end_date)}`
                                     : `Đã cộng ${r.days} ngày — hạn mới ${ngayDep(r.end_date)}`, 'ok');
-          this.go('member');
-        }catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+          if (this.tab === 'addon' && this.memId === hv) this.go('member');
+        }catch(e){ this.loiThu(e, el, () => { if (this.tab === 'addon' && this.memId === hv) this.veAddon(); }); }
       },
       /* tập quá hạn */
       odGhi: async () => {
@@ -3164,6 +3304,7 @@ Object.assign(App, {
       },
       noTraMo: async () => {
         if (!await this.daNhanCa()) return;
+        this.phieuNo = {};
         this.noPt = 'cash';
         document.getElementById('noTra').innerHTML = Views.noTra(this.data.mem.member, this.noPt);
         const i = document.getElementById('noTien'); i.focus(); i.select();
@@ -3178,7 +3319,7 @@ Object.assign(App, {
         if (!n) return toast('Nhập số tiền khách trả', 'warn');
         el.disabled = true;
         try{
-          const r = await API.call('debt_pay', {member_id: this.memId, amount: n, method: this.noPt || 'cash'});
+          const r = await API.callMotLan('debt_pay', {member_id: this.memId, amount: n, method: this.noPt || 'cash'}, this.phieuNo);
           toast(r.debt ? `Đã thu ${dong(n)} — còn nợ ${dong(r.debt)}` : `Đã thu ${dong(n)} — hết nợ`, 'ok');
           this.render();
         }catch(e){ el.disabled = false; toast(e.message, 'bad'); }
@@ -3269,31 +3410,34 @@ Object.assign(App, {
       },
       posAdd: () => {
         if (!this.data.pos.drawer.received && !API.isManager()) return toast('Nhận ca trước rồi mới bán', 'warn');
+        if (this.gioKhoa()) return;
         const p = this.data.products.find(x => x.id === id);
         if (!p) return;
-        if (!p.price) return toast(`"${p.name}" chưa có giá — nhờ quản lý đặt giá`, 'warn');
+        if (!p.price && this.posMethod !== 'free') return toast(`"${p.name}" chưa có giá — nhờ quản lý đặt giá`, 'warn');
         this.cart[id] = (this.cart[id] || 0) + 1;
         this.veGio();
       },
       posQty: () => {
+        if (this.gioKhoa()) return;
         this.cart[id] = (this.cart[id] || 0) + Number(el.dataset.d);
         if (this.cart[id] <= 0) delete this.cart[id];
         this.veGio();
       },
       posPay:   () => {
+        if (this.gioKhoa()) return;
         this.posMethod = el.dataset.m;
         this.veGio();
         if (this.posMethod === 'debt' && !this.posNo) this.timKhachNo('');
       },
-      posClear: () => { this.cart = {}; this.posNo = null; this.veGio(); },
+      posClear: () => { if (this.gioKhoa()) return; this.cart = {}; this.phieu = {}; this.posNo = null; this.posTo = ''; this.veGio(); },
       posSell:  () => this.ban(el),
       gioToi:   () => { const c = document.getElementById('cart'); if (c) c.scrollIntoView({behavior: 'smooth', block: 'center'}); },
       chiMo:    () => { this.moChi = !el.parentElement.open; },
       chiLoai:  () => {
         /* Đổi Chi ra / Thu vào mà giữ số đã gõ. */
         const giu = ['chiTien', 'chiLyDo'].map(i => (document.getElementById(i) || {}).value || '');
-        this.chiLoai = el.dataset.v; this.moChi = true; this.render();
-        ['chiTien', 'chiLyDo'].forEach((i, n) => { const o = document.getElementById(i); if (o) o.value = giu[n]; });
+        this.chiLoai = el.dataset.v; this.moChi = true;
+        this.render().then(() => ['chiTien', 'chiLyDo'].forEach((i, n) => { const o = document.getElementById(i); if (o && !o.value) o.value = giu[n]; }));
       },
       chiLuu:   async () => {
         const thu = this.chiLoai === 'thu';
@@ -3302,9 +3446,9 @@ Object.assign(App, {
         if (!tien) return toast(thu ? 'Nhập số tiền thu vào' : 'Nhập số tiền chi', 'warn');
         if (!ly) return toast(thu ? 'Ghi tiền này ở đâu ra' : 'Ghi chi cho việc gì', 'warn');
         el.disabled = true;
-        try{ await API.call('expense_add', {amount: tien, reason: ly, kind: thu ? 'thu' : 'chi'}); this.moChi = false;
+        try{ await API.callMotLan('expense_add', {amount: tien, reason: ly, kind: thu ? 'thu' : 'chi'}, this.phieuChi); this.moChi = false;
              this.chiLoai = 'chi';
-             toast(thu ? `Đã ghi thu vào ${dong(tien)}` : `Đã ghi chi ${dong(tien)}`, 'ok'); this.render(); }
+             toast(thu ? `Đã ghi thu vào ${dong(tien)}` : `Đã ghi chi ${dong(tien)}`, 'ok'); this.veLai('pos'); }
         catch(e){ el.disabled = false; toast(e.message, 'bad'); }
       },
       dcMo:     () => { this.moDc = !this.moDc; this.render(); },
@@ -3319,11 +3463,21 @@ Object.assign(App, {
              this.moDc = false; toast(`Đã đặt tiền đầu ca ${dong(tien)}`, 'ok'); this.render(); }
         catch(e){ el.disabled = false; toast(e.message, 'bad'); }
       },
+      ketPt:  async () => {
+        const tab = this.tab;
+        el.disabled = true;
+        try{
+          await API.call('sale_method', {kind: el.dataset.type, id, at: Number(el.dataset.at), method: el.dataset.m});
+          toast(`Đã đổi sang ${el.dataset.m === 'cash' ? 'tiền mặt' : 'chuyển khoản'} — két tính lại theo`, 'ok');
+          this.veLai(tab);
+        }catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+      },
       ketXoa: async () => {
         if (!this.hoiLai(el, '✓?', '×')) return;
         const lenh = {sale: 'sale_del', member: 'membership_del', expense: 'expense_del', income: 'expense_del',
                       adjust: 'expense_del', debtpay: 'debt_pay_del'}[el.dataset.type];
-        try{ await API.call(lenh, {id}); toast('Đã huỷ', 'ok'); this.render(); }
+        const tab = this.tab;
+        try{ await API.call(lenh, {id, at: Number(el.dataset.at)}); toast('Đã huỷ', 'ok'); this.veLai(tab); }
         catch(e){ toast(e.message, 'bad'); }
       },
 
@@ -3434,8 +3588,8 @@ Object.assign(App, {
         try{ await API.call('package_del', {id}); toast('Đã xoá gói', 'ok'); this.data.packs = null; this.render(); }
         catch(e){ toast(e.message, 'bad'); }
       },
-      khoNhap:  () => this.kho('nhap', 'khoNhap'),
-      khoKiem:  () => this.kho('kiem', 'khoKiem'),
+      khoNhap:  () => this.kho('nhap', 'khoNhap', el),
+      khoKiem:  () => this.kho('kiem', 'khoKiem', el),
 
       /* gói & bộ phận */
       packNew: async () => {
@@ -3474,22 +3628,26 @@ Object.assign(App, {
                sell: f.get('sell') ? 1 : 0, count_shift: f.get('count_shift') ? 1 : 0,
                active: this.prodId ? (f.get('active') ? 1 : 0) : 1};
     if (!this.prodId) d.stock = parseInt(f.get('stock'), 10) || 0;
+    if (this._dangLuuMon) return;              /* bấm đúp là ra hai món giống nhau */
+    this._dangLuuMon = true;
     try{
       await API.call('product_save', d);
       toast('Đã lưu ' + d.name, 'ok');
       this.go('goods');
     }catch(e){ toast(e.message, 'bad'); }
+    finally{ this._dangLuuMon = false; }
   },
 
-  async kho(kind, o){
+  async kho(kind, o, nut){
     const v = document.getElementById(o).value.trim();
     if (v === '') return toast('Nhập số lượng', 'warn');
+    if (nut) nut.disabled = true;           /* bấm đúp là nhập kho hai lần */
     try{
-      const r = await API.call('stock_add', {product_id: this.prodId, kind, qty: parseInt(v, 10) || 0});
+      const r = await API.callMotLan('stock_add', {product_id: this.prodId, kind, qty: parseInt(v, 10) || 0}, this.phieuKho);
       toast(kind === 'nhap' ? `Đã nhập — kho còn ${r.stock}` : `Đã đặt kho = ${r.stock} (lệch ${r.diff > 0 ? '+' : ''}${r.diff})`, 'ok');
       this.data.goods = null;
       this.render();
-    }catch(e){ toast(e.message, 'bad'); }
+    }catch(e){ if (nut) nut.disabled = false; toast(e.message, 'bad'); }
   },
 
   noiPigym(){

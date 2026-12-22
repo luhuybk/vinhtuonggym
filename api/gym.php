@@ -177,6 +177,15 @@ function gQuaHan(array $m): ?array {
           'today' => $cuoi === shToday()];
 }
 
+/* Huỷ một đơn ghi nợ mà khách đã trả tiền cho nó rồi thì số nợ thành âm —
+   quán đang giữ tiền của khách mà không màn nào nói ra. Bắt gỡ lần trả trước. */
+function gNoAm(array $don): string {
+  $con = gNo((int)$don['member_id']);
+  if ($con - (int)$don['total'] >= 0) return '';
+  return 'Khách đã trả nợ cho đơn này rồi (còn nợ ' . number_format($con, 0, ',', '.') . 'đ, đơn '
+       . number_format((int)$don['total'], 0, ',', '.') . 'đ). Bỏ lần trả nợ trước rồi mới huỷ đơn được.';
+}
+
 /* Khách còn nợ bao nhiêu: đơn ghi nợ − các lần trả. */
 function gNo(int $mid): int {
   $st = db()->prepare("SELECT COALESCE((SELECT SUM(total) FROM sales WHERE member_id = ? AND method = 'debt'), 0)
@@ -313,6 +322,14 @@ function gDrawer(): array {
     'debt_sale'       => $so("SELECT COALESCE(SUM(total),0) FROM sales WHERE close_id IS NULL AND method = 'debt'"),
     'open_adjust'     => $so("SELECT COALESCE(SUM(cash_counted - cash_expected),0) FROM shift_checks
                                WHERE close_id IS NULL AND kind = 'open'"),
+    /* Hàng không thu tiền và khoản quầy vừa báo nhầm: không có đồng nào
+       trong két, chỉ hiện cho người đếm két và quản lý biết. */
+    'free_n'          => $so("SELECT COALESCE(SUM(i.qty),0) FROM sale_items i JOIN sales s ON s.id = i.sale_id
+                               WHERE s.close_id IS NULL AND s.method = 'free'"),
+    'free_value'      => $so("SELECT COALESCE(SUM(i.qty * i.price),0) FROM sale_items i JOIN sales s ON s.id = i.sale_id
+                               WHERE s.close_id IS NULL AND s.method = 'free'"),
+    'void_n'          => $so("SELECT COUNT(*) FROM void_requests WHERE close_id IS NULL AND status IN ('pending','ok')"),
+    'void_sum'        => $so("SELECT COALESCE(SUM(amount),0) FROM void_requests WHERE close_id IS NULL AND status IN ('pending','ok')"),
     'count'           => $so('SELECT (SELECT COUNT(*) FROM sales WHERE close_id IS NULL)
                                    + (SELECT COUNT(*) FROM memberships WHERE close_id IS NULL)
                                    + (SELECT COUNT(*) FROM expenses WHERE close_id IS NULL)
@@ -433,16 +450,19 @@ function gDrawerItems(?int $closeId, array $u): array {
   $ql  = gLaQuanLy($u);
   $ra  = [];
 
-  $sql = "SELECT s.id, s.total, s.method, s.created_at, s.employee_id, s.close_id, s.member_id, e.name who, mb.name member,
+  $sql = "SELECT s.id, s.total, s.method, s.created_at, s.employee_id, s.close_id, s.member_id, s.free_to, e.name who, mb.name member,
+                 (SELECT SUM(qty * price) FROM sale_items WHERE sale_id = s.id) value,
                  (SELECT GROUP_CONCAT(name || ' ×' || qty, ', ') FROM sale_items WHERE sale_id = s.id) what
             FROM sales s LEFT JOIN employees e ON e.id = s.employee_id
             LEFT JOIN members mb ON mb.id = s.member_id WHERE s.$dk";
   foreach (db()->query($sql)->fetchAll() as $r)
     $ra[] = ['type' => 'sale', 'id' => (int)$r['id'], 'amount' => (int)$r['total'],
              'method' => $r['method'], 'at' => (int)$r['created_at'], 'who' => $r['who'],
-             'what' => ($r['method'] === 'debt' ? 'Ghi nợ ' . $r['member'] . ': ' : '') . (string)$r['what'],
+             'what' => ($r['method'] === 'debt' ? 'Ghi nợ ' . $r['member'] . ': '
+                        : ($r['method'] === 'free' ? $r['free_to'] . ': ' : '')) . (string)$r['what'],
+             'value' => (int)$r['value'],
              'member_id' => $r['member_id'] !== null ? (int)$r['member_id'] : null,
-             'can_del' => $ql];
+             'can_del' => $ql, 'can_void' => !$ql && $r['close_id'] === null];
 
   $sql = "SELECT m.id, m.price, m.method, m.created_at, m.employee_id, m.close_id, m.package_name, m.pg_ok,
                  m.member_id, mb.name member, e.name who
@@ -452,7 +472,7 @@ function gDrawerItems(?int $closeId, array $u): array {
     $ra[] = ['type' => 'member', 'id' => (int)$r['id'], 'amount' => (int)$r['price'],
              'method' => $r['method'], 'at' => (int)$r['created_at'], 'who' => $r['who'],
              'what' => $r['member'] . ' · ' . $r['package_name'], 'member_id' => (int)$r['member_id'],
-             'pg_ok' => (int)$r['pg_ok'], 'can_del' => $ql];
+             'pg_ok' => (int)$r['pg_ok'], 'can_del' => $ql, 'can_void' => !$ql && $r['close_id'] === null];
 
   $sql = "SELECT x.id, x.amount, x.reason, x.kind, x.created_at, x.employee_id, x.close_id, e.name who
             FROM expenses x LEFT JOIN employees e ON e.id = x.employee_id WHERE x.$dk";
@@ -472,7 +492,7 @@ function gDrawerItems(?int $closeId, array $u): array {
     $ra[] = ['type' => 'debtpay', 'id' => (int)$r['id'], 'amount' => (int)$r['amount'],
              'method' => $r['method'], 'at' => (int)$r['created_at'], 'who' => $r['who'],
              'what' => $r['member'] . ' trả nợ', 'member_id' => (int)$r['member_id'],
-             'can_del' => $ql];
+             'can_del' => $ql, 'can_void' => !$ql && $r['close_id'] === null];
 
   $sql = "SELECT c.id, c.at, c.shift_name, c.cash_expected, c.cash_counted, e.name who
             FROM shift_checks c LEFT JOIN employees e ON e.id = c.employee_id
@@ -488,6 +508,258 @@ function gDrawerItems(?int $closeId, array $u): array {
 
   usort($ra, function ($a, $b) { return $b['at'] <=> $a['at']; });
   return $ra;
+}
+
+/* Cộng / trừ kho khi huỷ (hoặc trả về) một đơn đã bán lúc $tu. Sau lúc đó mà
+   món này đã được ĐẾM lại (nhận / chốt ca, kiểm kho) thì tồn đang là số đếm
+   thật trên kệ rồi — cộng thêm nữa là lệch đúng bằng số vừa cộng. */
+function gKhoTra($pid, int $qty, int $tu): void {
+  if ($pid === null || !$qty) return;
+  $st = db()->prepare("SELECT 1 FROM shift_check_items i JOIN shift_checks c ON c.id = i.check_id WHERE i.product_id = ? AND c.at > ?
+                       UNION ALL
+                       SELECT 1 FROM stock_moves WHERE product_id = ? AND kind = 'kiem' AND created_at > ? LIMIT 1");
+  $st->execute([(int)$pid, $tu, (int)$pid, $tu]);
+  if ($st->fetchColumn()) return;
+  db()->prepare('UPDATE products SET stock = stock + ? WHERE id = ?')->execute([$qty, (int)$pid]);
+}
+
+/* ---------------- một lượt bấm chỉ lưu một lần ---------------- */
+
+function gKyLuot(): string { global $req; $r = $req; unset($r['rid']); return md5(json_encode($r)); }
+
+/* Mở giao dịch cho một lệnh thu tiền. Mã lượt bấm này đã lưu rồi thì trả lại
+   đúng kết quả lần trước và dừng (xem API.callMotLan bên giao diện). Xong
+   việc thì gọi gXongLuot() — nó đóng giao dịch và trả lời. */
+function gMoLuot(): void {
+  $pdo = db();
+  $pdo->beginTransaction();
+  $rid = (string)inp('rid', '');
+  if ($rid === '' || strlen($rid) > 80) return;
+  $st = $pdo->prepare('SELECT sig, result FROM request_ids WHERE rid = ?');
+  $st->execute([$rid]);
+  $cu = $st->fetch();
+  if (!$cu) return;
+  $pdo->rollBack();
+  if ($cu['sig'] !== gKyLuot())
+    out(['ok' => false, 'code' => 'da_luu', 'error' => 'Lần bấm trước đã lưu rồi (mạng chậm nên màn hình chưa kịp báo). '
+         . 'Xem lại danh sách trước, còn thiếu gì thì làm phiếu mới.'], 409);
+  out(['lai' => 1] + json_decode($cu['result'], true));
+}
+function gXongLuot(array $kq): void {
+  $pdo = db();
+  $rid = (string)inp('rid', '');
+  if ($rid !== '' && strlen($rid) <= 80) {
+    $pdo->prepare('INSERT OR REPLACE INTO request_ids (rid, sig, result, created_at) VALUES (?,?,?,?)')
+        ->execute([$rid, gKyLuot(), json_encode($kq, JSON_UNESCAPED_UNICODE), time()]);
+    $pdo->prepare('DELETE FROM request_ids WHERE created_at < ?')->execute([time() - 3 * 86400]);
+  }
+  $pdo->commit();
+  out($kq);
+}
+
+/* Dòng sắp xoá có đúng là dòng người ta đang nhìn không. SQLite cấp lại số id
+   của dòng vừa xoá cho dòng mới: danh sách mở từ lâu mà bấm xoá thì có thể
+   trúng đơn khác. Giao diện gửi kèm giờ tạo (at) để so. */
+function gDungDong(array $r): void {
+  if (inp('at') !== null && (int)inp('at') !== (int)$r['created_at'])
+    out(['ok' => false, 'code' => 'cu', 'error' => 'Danh sách trên màn hình đã cũ — tải lại rồi thử lại.'], 409);
+}
+
+/* Giá trên màn hình khác giá đang bán (chủ vừa đổi giá, quầy mở trang từ hôm
+   trước): dừng lại cho người bán nhìn số mới, đừng thu số cũ mà sổ ghi số mới. */
+function gGiaDoi(string $ten, int $gia): void {
+  out(['ok' => false, 'code' => 'gia_doi', 'price' => $gia,
+       'error' => $ten . ' giờ là ' . number_format($gia, 0, ',', '.') . 'đ — giá vừa đổi. Xem lại số tiền rồi bấm lần nữa.'], 409);
+}
+
+/* Các gói mua nối nhau: gói sau bắt đầu đúng ngày gói trước hết. Sửa hay bỏ
+   một gói ở giữa thì mọi gói nối sau nó phải dời theo bấy nhiêu ngày, không
+   thì khách được lợi (hoặc mất) đúng số ngày đó. Trả về số gói đã dời. */
+function gDoiChuoi(array $goc, string $hetCu, int $lech): int {
+  if ($hetCu === '' || !$lech) return 0;
+  $tim = db()->prepare('SELECT id, start_date, end_date FROM memberships
+                         WHERE member_id = ? AND start_date = ? AND created_at >= ? AND id <> ? ORDER BY created_at, id');
+  $sua = db()->prepare('UPDATE memberships SET start_date = ?, end_date = ? WHERE id = ?');
+  $da = [(int)$goc['id'] => 1]; $moc = $hetCu; $n = 0;
+  while (true) {
+    $tim->execute([(int)$goc['member_id'], $moc, (int)$goc['created_at'], (int)$goc['id']]);
+    $sau = null;
+    foreach ($tim->fetchAll() as $r) if (!isset($da[(int)$r['id']])) { $sau = $r; break; }
+    if (!$sau) return $n;
+    $da[(int)$sau['id']] = 1; $n++;
+    $sua->execute([shAddDays($sau['start_date'], $lech), shAddDays($sau['end_date'], $lech), (int)$sau['id']]);
+    $moc = $sau['end_date'];
+  }
+}
+function gSoNgayGiua(string $a, string $b): int { return (int)round((strtotime($b) - strtotime($a)) / 86400); }
+
+/* ---------------- nhắc gia hạn ---------------- */
+
+/* Lần nhắc gần nhất còn hiệu lực cho đúng cái hạn này. Đã hết hạn thì chỉ
+   tính lần nhắc SAU ngày hết: nhắc trước đó là chuyện khác, giờ phải nhắc lại. */
+function gNhacCuoi(int $memberId, string $end): ?array {
+  static $st = null;
+  if (!$st) $st = db()->prepare('SELECT n.created_at, e.name FROM renew_notes n LEFT JOIN employees e ON e.id = n.employee_id
+                                  WHERE n.member_id = ? AND n.end_date = ? AND n.created_at >= ? ORDER BY n.created_at DESC, n.id DESC LIMIT 1');
+  $st->execute([$memberId, $end, gConLai($end) > 0 ? 0 : strtotime($end . ' 00:00:00')]);
+  $n = $st->fetch(); $st->closeCursor();
+  return $n ? ['at' => (int)$n['created_at'], 'who' => (string)$n['name']] : null;
+}
+
+/* Khách sắp hết hạn (≤ 5 ngày) và vừa hết (≤ 14 ngày) mà chưa gia hạn. Bỏ
+   khách mua vé vài buổi (gói dưới 7 ngày) và khách đang bảo lưu. nhac = lần
+   nhắc gần nhất; khách đã hết hạn thì chỉ tính lần nhắc SAU ngày hết — nhắc
+   trước đó mà họ vẫn chưa quay lại thì đáng nhắc thêm lần nữa. */
+const NHAC_TRUOC = 5;
+const NHAC_SAU   = 14;
+function gNhacList(): array {
+  $nay = shToday(); $pdo = db();
+  $st = $pdo->prepare("SELECT m.id, m.name, m.phone, m.end_date, m.package_name, x.days,
+                              (SELECT MAX(c.day) FROM checkins c WHERE c.member_id = m.id AND c.day >= ?) cuoi,
+                              (SELECT COUNT(DISTINCT c.day) FROM checkins c WHERE c.member_id = m.id AND c.day >= ?) buoi,
+                              (SELECT COUNT(*) FROM overdue_visits o WHERE o.member_id = m.id AND o.day >= m.end_date) qua
+                         FROM members m
+                         LEFT JOIN memberships x ON x.id = (SELECT y.id FROM memberships y WHERE y.member_id = m.id AND y.kind = 'goi'
+                                                             ORDER BY y.end_date DESC, y.id DESC LIMIT 1)
+                        WHERE m.end_date > ? AND m.end_date <= ? AND NOT (m.hold_from <> '' AND m.hold_from <= ? AND m.hold_to > ?)
+                        ORDER BY m.end_date DESC, m.name_kd");
+  $t30 = shAddDays($nay, -30);
+  $st->execute([$t30, $t30, shAddDays($nay, -NHAC_SAU), shAddDays($nay, NHAC_TRUOC), $nay, $nay]);
+  $ra = [];
+  foreach ($st->fetchAll() as $r) {
+    if ($r['days'] !== null && (int)$r['days'] < 7) continue;
+    $con = gConLai((string)$r['end_date']);
+    $ra[] = ['id' => (int)$r['id'], 'name' => $r['name'], 'phone' => $r['phone'], 'end_date' => $r['end_date'], 'left' => $con,
+             'package_name' => (string)$r['package_name'], 'last' => (string)$r['cuoi'], 'visits' => (int)$r['buoi'], 'od' => (int)$r['qua'],
+             'nhac' => gNhacCuoi((int)$r['id'], (string)$r['end_date'])];
+  }
+  /* Sắp hết: gấp nhất lên đầu. Đã hết: mới hết lên đầu (còn dễ gọi lại). */
+  usort($ra, function ($a, $b) {
+    $sa = $a['left'] > 0; $sb = $b['left'] > 0;
+    if ($sa !== $sb) return $sa ? -1 : 1;
+    return $sa ? $a['left'] <=> $b['left'] : $b['left'] <=> $a['left'];
+  });
+  return $ra;
+}
+
+/* ---------------- quầy báo nhầm ---------------- */
+
+/* Loại khoản → bảng, cột tiền. */
+function gNhamBang(string $kind): ?array {
+  $b = ['sale' => ['sales', 'total'], 'member' => ['memberships', 'price'], 'debtpay' => ['debt_payments', 'amount']];
+  return $b[$kind] ?? null;
+}
+
+/* Các khoản đã báo nhầm, theo một điều kiện. */
+function gNhamDs(string $dk): array {
+  return array_map(function ($r) {
+    return ['id' => (int)$r['id'], 'kind' => $r['kind'], 'what' => $r['what'], 'amount' => (int)$r['amount'], 'method' => $r['method'],
+            'member_id' => $r['member_id'] === null ? null : (int)$r['member_id'], 'reason' => $r['reason'],
+            'holder' => $r['holder'] !== '' ? $r['holder'] : (string)$r['who'], 'sold_at' => (int)$r['sold_at'], 'at' => (int)$r['created_at'],
+            'status' => $r['status'], 'decided_by' => $r['ai'], 'closed' => $r['close_id'] !== null, 'shift_name' => $r['ca']];
+  }, db()->query("SELECT v.*, e.name who, d.name ai, c.shift_name ca FROM void_requests v
+                    LEFT JOIN employees e ON e.id = v.employee_id LEFT JOIN employees d ON d.id = v.decided_by
+                    LEFT JOIN shift_closes c ON c.id = v.close_id
+                   WHERE $dk ORDER BY v.created_at DESC, v.id DESC")->fetchAll());
+}
+
+/* Nhấc một dòng ra khỏi sổ, cất nguyên vào void_requests. Gọi trong giao dịch. */
+function gNhamCat(string $kind, array $r, string $ly, array $u): int {
+  $pdo = db(); [$bang, $cot] = gNhamBang($kind);
+  $id  = (int)$r['id']; $kem = [];
+  if (!empty($r['member_id'])) {
+    $st = $pdo->prepare('SELECT name FROM members WHERE id = ?');
+    $st->execute([(int)$r['member_id']]);
+    $khach = (string)$st->fetchColumn();
+  } else $khach = '';
+  if ($kind === 'sale') {
+    $st = $pdo->prepare('SELECT product_id, name, price, cost, qty FROM sale_items WHERE sale_id = ?');
+    $st->execute([$id]);
+    $kem['items'] = $st->fetchAll();
+    $mon = implode(', ', array_map(function ($i) { return $i['name'] . ' ×' . $i['qty']; }, $kem['items']));
+    $what = ($r['method'] === 'debt' ? "Ghi nợ $khach: " : ($r['method'] === 'free' ? $r['free_to'] . ': ' : '')) . $mon;
+    foreach ($kem['items'] as $i) gKhoTra($i['product_id'], (int)$i['qty'], (int)$r['created_at']);
+  } elseif ($kind === 'member') {
+    $what = $khach . ' · ' . $r['package_name'];
+    /* Ảnh thẻ HSSV gắn với gói này: gỡ dây trước, kẻo SQLite cấp lại đúng số
+       id đó cho gói bán sau thì thẻ nhảy sang khách khác. */
+    $st = $pdo->prepare('SELECT id FROM member_cards WHERE membership_id = ?');
+    $st->execute([$id]);
+    $kem['cards'] = array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN));
+    $pdo->prepare('UPDATE member_cards SET membership_id = NULL WHERE membership_id = ?')->execute([$id]);
+  } else $what = $khach . ' trả nợ';
+  $pdo->prepare("DELETE FROM $bang WHERE id = ?")->execute([$id]);
+  if ($kind === 'member') {
+    /* Bấm hai lần thành hai gói nối nhau, báo nhầm gói trước: gói sau lùi về
+       đúng chỗ gói trước. */
+    gDoiChuoi($r, (string)$r['end_date'], -gSoNgayGiua((string)$r['start_date'], (string)$r['end_date']));
+    gMemberRefresh((int)$r['member_id']);
+  }
+  $nhan = gDrawer()['received'];
+  $pdo->prepare('INSERT INTO void_requests (kind, ref_id, data, what, amount, method, member_id, reason, holder, employee_id, close_id, sold_at, created_at)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      ->execute([$kind, $id, json_encode(['row' => $r] + $kem, JSON_UNESCAPED_UNICODE), mb_substr($what, 0, 300), (int)$r[$cot], $r['method'],
+                 empty($r['member_id']) ? null : (int)$r['member_id'], $ly, $nhan ? (string)$nhan['who'] : '', (int)$u['id'],
+                 $r['close_id'], (int)$r['created_at'], time()]);
+  return (int)$pdo->lastInsertId();
+}
+
+/* Trả nguyên dòng về đúng ca cũ. Trả về câu lỗi, '' là xong. Gọi trong giao dịch. */
+function gNhamTra(array $v): string {
+  $pdo = db(); [$bang] = gNhamBang($v['kind']);
+  $d = json_decode($v['data'], true); $r = $d['row'];
+  $r['close_id'] = $v['close_id'];
+  if (!empty($r['member_id'])) {
+    $st = $pdo->prepare('SELECT 1 FROM members WHERE id = ?');
+    $st->execute([(int)$r['member_id']]);
+    if (!$st->fetchColumn()) return 'Hồ sơ khách này đã bị xoá nên không trả khoản về được.';
+  }
+  /* Chỗ cũ của gói đã có gói khác dời vào (hoặc khách đã gia hạn thêm): nối
+     vào cuối hạn hiện tại — đủ số ngày khách mua, không chồng lên nhau. */
+  if ($v['kind'] === 'member') {
+    $st = $pdo->prepare('SELECT end_date FROM members WHERE id = ?');
+    $st->execute([(int)$r['member_id']]);
+    $het = (string)$st->fetchColumn();
+    if ($r['start_date'] !== '' && $het > $r['start_date']) {
+      $soNgay = gSoNgayGiua($r['start_date'], $r['end_date']);
+      $r['start_date'] = $het; $r['end_date'] = shAddDays($het, $soNgay);
+    }
+  }
+  /* Số id cũ có thể đã cấp cho đơn bán sau đó. */
+  $st = $pdo->prepare("SELECT 1 FROM $bang WHERE id = ?");
+  $st->execute([(int)$r['id']]);
+  if ($st->fetchColumn()) unset($r['id']);
+  $co = array_column($pdo->query("PRAGMA table_info($bang)")->fetchAll(), 'name');
+  $r  = array_intersect_key($r, array_flip($co));
+  $pdo->prepare("INSERT INTO $bang (" . implode(',', array_keys($r)) . ') VALUES (' . implode(',', array_fill(0, count($r), '?')) . ')')
+      ->execute(array_values($r));
+  $moi = $r['id'] ?? (int)$pdo->lastInsertId();
+  if ($v['kind'] === 'sale') {
+    $ins = $pdo->prepare('INSERT INTO sale_items (sale_id, product_id, name, price, cost, qty) VALUES (?,?,?,?,?,?)');
+    $mon = $pdo->prepare('SELECT 1 FROM products WHERE id = ? AND created_at <= ?');
+    foreach ($d['items'] ?? [] as $i) {
+      $pid = $i['product_id'];
+      if ($pid !== null) { $mon->execute([(int)$pid, (int)$v['sold_at']]); if (!$mon->fetchColumn()) $pid = null; }   // món đã xoá
+      $ins->execute([$moi, $pid, $i['name'], (int)$i['price'], (int)$i['cost'], (int)$i['qty']]);
+      gKhoTra($pid, -(int)$i['qty'], (int)$v['created_at']);
+    }
+  }
+  if ($v['kind'] === 'member') {
+    foreach ($d['cards'] ?? [] as $c)
+      $pdo->prepare('UPDATE member_cards SET membership_id = ? WHERE id = ? AND membership_id IS NULL')->execute([$moi, (int)$c]);
+    gMemberRefresh((int)$r['member_id']);
+  }
+  return '';
+}
+
+/* Gợi ý "ai lấy" cho hàng không thu tiền: ba nơi hay gặp + tên đã gõ gần đây. */
+function gAiLay(): array {
+  $ds = ['Phòng tóc', 'Phòng tập dùng', 'Tặng khách'];
+  $st = db()->prepare("SELECT free_to, COUNT(*) n FROM sales WHERE method = 'free' AND free_to <> '' AND created_at > ?
+                        GROUP BY free_to ORDER BY n DESC LIMIT 12");
+  $st->execute([time() - 60 * 86400]);
+  foreach ($st->fetchAll() as $r) if (!in_array($r['free_to'], $ds, true) && count($ds) < 9) $ds[] = $r['free_to'];
+  return $ds;
 }
 
 /* Chỉ được xoá khoản còn nằm trong két chưa chốt, và là khoản của chính
@@ -695,7 +967,13 @@ function gChiTiet(?int $closeId): array {
                          SUM(CASE WHEN s.method = 'transfer' THEN i.qty * i.price ELSE 0 END) transfer,
                          SUM(CASE WHEN s.method = 'debt' THEN i.qty * i.price ELSE 0 END) debt
                     FROM sale_items i JOIN sales s ON s.id = i.sale_id
-                   WHERE s.$dk GROUP BY i.name ORDER BY total DESC, i.name")->fetchAll());
+                   WHERE s.method <> 'free' AND s.$dk GROUP BY i.name ORDER BY total DESC, i.name")->fetchAll());
+  $khongThu = array_map(function ($r) {
+    return ['to' => $r['free_to'], 'what' => (string)$r['what'], 'value' => (int)$r['value'], 'at' => (int)$r['created_at'], 'who' => $r['who']];
+  }, $pdo->query("SELECT s.free_to, s.created_at, e.name who, (SELECT SUM(qty * price) FROM sale_items WHERE sale_id = s.id) value,
+                         (SELECT GROUP_CONCAT(name || ' ×' || qty, ', ') FROM sale_items WHERE sale_id = s.id) what
+                    FROM sales s LEFT JOIN employees e ON e.id = s.employee_id
+                   WHERE s.method = 'free' AND s.$dk ORDER BY s.created_at")->fetchAll());
   $soThuChi = $pdo->query("SELECT x.amount, x.reason, x.kind, x.created_at, e.name who FROM expenses x
                    LEFT JOIN employees e ON e.id = x.employee_id WHERE x.$dk ORDER BY x.created_at")->fetchAll();
   $theoLoai = function (string $loai) use ($soThuChi) {
@@ -719,8 +997,9 @@ function gChiTiet(?int $closeId): array {
                     LEFT JOIN employees e ON e.id = s.employee_id
                    WHERE s.method = 'debt' AND s.$dk ORDER BY s.created_at")->fetchAll());
   return ['memberships' => $goi, 'products' => $hang, 'expenses' => $chi, 'incomes' => $theoLoai('thu'),
-          'adjusts' => $theoLoai('dc'), 'debt_pays' => $no, 'debt_sales' => $ghiNo,
-          'sales_n' => (int)$pdo->query("SELECT COUNT(*) FROM sales WHERE $dk")->fetchColumn()];
+          'adjusts' => $theoLoai('dc'), 'debt_pays' => $no, 'debt_sales' => $ghiNo, 'free_sales' => $khongThu,
+          'voids' => gNhamDs("v.status <> 'undo' AND v." . $dk),
+          'sales_n' => (int)$pdo->query("SELECT COUNT(*) FROM sales WHERE method <> 'free' AND $dk")->fetchColumn()];
 }
 
 /* ---------------- các lệnh ---------------- */
@@ -964,6 +1243,7 @@ case 'member_get': {
 case 'member_save': {
   $u  = shRequireUser();
   $id = (int)inp('id', 0);
+  if ($id === 0) gMoLuot();
   $co = function (string $k) { global $req; return array_key_exists($k, $req); };
 
   $f = [];
@@ -1030,6 +1310,7 @@ case 'member_save': {
                    (int)$u['id'], time()]);
     $id = (int)db()->lastInsertId();
     shAudit((int)$u['id'], 'member_new', "#$id {$f['name']}");
+    gXongLuot(['ok' => true, 'id' => $id]);
   }
   out(['ok' => true, 'id' => $id]);
 }
@@ -1051,6 +1332,20 @@ case 'member_del': {
   $st->execute([$id, $id]);
   if ((int)$st->fetchColumn() > 0)
     out(['ok' => false, 'error' => 'Người này có lịch sử ghi nợ / trả nợ nên không xoá được (để giữ đúng sổ két các ca cũ). Không dùng nữa thì tắt "Cho ghi nợ" trong hồ sơ.'], 409);
+  $st = db()->prepare("SELECT COUNT(*) FROM void_requests WHERE member_id = ? AND status = 'pending'");
+  $st->execute([$id]);
+  if ((int)$st->fetchColumn() > 0)
+    out(['ok' => false, 'error' => 'Người này có khoản quầy báo nhầm đang chờ xem — vào Hôm nay xử lý khoản đó trước.'], 409);
+  /* Gói đã thu tiền ở ca đã chốt: xoá hồ sơ là doanh thu ngày đó hụt đi mà
+     không ai hay (biên bản chốt vẫn giữ số cũ). Phải xoá gói trước — lúc đó
+     người xoá nhìn thấy rõ mình bỏ khoản tiền nào. */
+  $st = db()->prepare("SELECT COUNT(*) n, COALESCE(SUM(price), 0) t FROM memberships
+                        WHERE member_id = ? AND close_id > 0 AND price > 0 AND method IN ('cash', 'transfer')");
+  $st->execute([$id]);
+  $co = $st->fetch();
+  if ((int)$co['n'] > 0)
+    out(['ok' => false, 'error' => 'Người này có ' . (int)$co['n'] . ' gói đã thu tiền (' . number_format((int)$co['t'], 0, ',', '.')
+         . 'đ) ở ca đã chốt — xoá hồ sơ là doanh thu mất theo. Đúng là đăng ký nhầm thì xoá gói trong Lịch sử gói trước, rồi xoá hồ sơ.'], 409);
   $st = db()->prepare('SELECT name FROM members WHERE id = ?');
   $st->execute([$id]);
   $ten = (string)$st->fetchColumn();
@@ -1066,6 +1361,7 @@ case 'member_del': {
    hôm nay mới nhập), nhưng ngày hết hạn thì máy tính, không gõ tay. */
 case 'membership_add': {
   $u   = shRequireUser();
+  gMoLuot();
   gPhaiNhanCa($u);
   $mid = (int)inp('member_id', 0);
   $st  = db()->prepare('SELECT * FROM members WHERE id = ?');
@@ -1077,6 +1373,8 @@ case 'membership_add': {
   $st->execute([(int)inp('package_id', 0)]);
   $g = $st->fetch();
   if (!$g || $g['kind'] !== 'goi') out(['ok' => false, 'error' => 'Chưa chọn gói.'], 400);
+  if (!(int)$g['active'] && !gLaQuanLy($u))
+    out(['ok' => false, 'code' => 'gia_doi', 'error' => 'Gói "' . $g['name'] . '" đã ngừng bán — chọn gói khác.'], 409);
   if ((int)$g['new_only'] && !gLaQuanLy($u) && ($vi = gKhongPhaiKhachMoi($m)) !== '')
     out(['ok' => false, 'code' => 'not_new', 'error' => $vi], 409);
 
@@ -1087,10 +1385,12 @@ case 'membership_add': {
   $nay   = shToday();
   $start = $ql ? (string)inp('start_date', '') : '';
   /* Hết hạn mà đã tập quá hạn mấy lần: gói mới tính từ lần tập quá hạn
-     ĐẦU TIÊN — những buổi đó khách đã tập, phải nằm trong gói. */
+     ĐẦU TIÊN — những buổi đó khách đã tập, phải nằm trong gói. Nhưng lùi về
+     đó mà gói thành ra hết hạn ngay hôm nay (vé 1 buổi, hay lần quá hạn đã
+     lâu lắm rồi) thì tính từ hôm nay: không bán một gói đã hết hạn. */
   $od = gQuaHan($m);
-  if ($start === '') $start = ($m['end_date'] !== '' && $m['end_date'] > $nay) ? $m['end_date']
-                            : ($od && $od['first'] !== '' ? $od['first'] : $nay);
+  $lui = $od && $od['first'] !== '' && shAddDays($od['first'], (int)$g['days']) > $nay;
+  if ($start === '') $start = ($m['end_date'] !== '' && $m['end_date'] > $nay) ? $m['end_date'] : ($lui ? $od['first'] : $nay);
   if (!gNgay($start)) out(['ok' => false, 'error' => 'Ngày bắt đầu không đúng.'], 400);
 
   /* Gói HSSV: thẻ đã duyệt (còn hiệu lực) hoặc đang chờ duyệt thì bán
@@ -1118,6 +1418,7 @@ case 'membership_add': {
 
   $price = $ql && inp('price') !== null && inp('price') !== '' ? (int)inp('price') : (int)$g['price'];
   if ($price < 0) out(['ok' => false, 'error' => 'Số tiền không được âm.'], 400);
+  if (!$ql && inp('price') !== null && inp('price') !== '' && (int)inp('price') !== $price) gGiaDoi('Gói "' . $g['name'] . '"', $price);
   if ($price === 0 && (int)$g['price'] === 0 && !($ql && inp('free')))
     out(['ok' => false, 'error' => $ql ? 'Gói "' . $g['name'] . '" chưa có giá — gõ số tiền khách đóng.'
                                       : 'Gói "' . $g['name'] . '" chưa có giá — nhờ quản lý đặt giá.'], 400);
@@ -1134,7 +1435,7 @@ case 'membership_add': {
   }
   gMemberRefresh($mid);
   shAudit((int)$u['id'], 'membership_add', "#$mid {$g['name']} {$start}→$end $price");
-  out(['ok' => true, 'start_date' => $start, 'end_date' => $end, 'price' => $price]);
+  gXongLuot(['ok' => true, 'start_date' => $start, 'end_date' => $end, 'price' => $price]);
 }
 
 /* Dịch vụ cộng thêm: bảo lưu, cộng dồn, tặng buổi.
@@ -1147,6 +1448,7 @@ case 'membership_add': {
    rồi tưởng khách đang tập. Chỉ bảo lưu được khi gói còn hạn. */
 case 'service_add': {
   $u   = shRequireUser();
+  gMoLuot();
   gPhaiNhanCa($u);
   $mid = (int)inp('member_id', 0);
   $st  = db()->prepare('SELECT * FROM members WHERE id = ?');
@@ -1157,6 +1459,8 @@ case 'service_add': {
   $st->execute([(int)inp('package_id', 0)]);
   $g = $st->fetch();
   if (!$g || $g['kind'] === 'goi') out(['ok' => false, 'error' => 'Chưa chọn dịch vụ.'], 400);
+  if (!(int)$g['active'] && !gLaQuanLy($u))
+    out(['ok' => false, 'code' => 'gia_doi', 'error' => 'Dịch vụ "' . $g['name'] . '" đã ngừng — chọn mục khác.'], 409);
 
   $days = inp('days') !== null && inp('days') !== '' ? gDocSoNgay(inp('days'))[0] : (int)$g['days'];
   if ($days < 1 || $days > 3660) out(['ok' => false, 'error' => 'Nhập số ngày (từ 1 trở lên).'], 400);
@@ -1179,6 +1483,7 @@ case 'service_add': {
   /* Phí dịch vụ theo bảng giá với nhân viên; số ngày thì nhân viên nhập
      được — bảo lưu bao lâu, cộng dồn bao nhiêu ngày là theo từng khách. */
   $price = gLaQuanLy($u) ? max(0, (int)inp('price', $g['price'])) : (int)$g['price'];
+  if (!gLaQuanLy($u) && inp('price') !== null && inp('price') !== '' && (int)inp('price') !== $price) gGiaDoi('Dịch vụ "' . $g['name'] . '"', $price);
 
   /* Dịch vụ miễn phí (tặng buổi, bảo lưu không thu phí) không đi qua két:
      close_id = 0. Để NULL thì danh sách "trong két ca này" đầy dòng 0đ. */
@@ -1190,7 +1495,7 @@ case 'service_add': {
                  trim((string)inp('note', '')), time()]);
   gMemberRefresh($mid);
   shAudit((int)$u['id'], 'service_add', "#$mid {$g['name']} $days ngày, hạn {$het} thành {$end}");
-  out(['ok' => true, 'end_date' => $end, 'hold_to' => $holdTo, 'days' => $days]);
+  gXongLuot(['ok' => true, 'end_date' => $end, 'hold_to' => $holdTo, 'days' => $days]);
 }
 
 /* Khách bảo lưu 30 ngày nhưng 10 ngày đã quay lại: rút ngắn đợt nghỉ còn
@@ -1298,15 +1603,17 @@ case 'membership_save': {
         ->execute([(int)$u['id'], $gia - $giaCu, mb_substr(($gia > $giaCu ? 'Khách đóng thêm' : 'Trả lại khách')
                    . " — sửa gói $tenKh (" . ($goi ? $goi['name'] : $r['package_name']) . ')', 0, 200), time()]);
   }
-  $pdo->exec('COMMIT');
+  $dich = $r['end_date'] !== '' ? gDoiChuoi($r, (string)$r['end_date'], gSoNgayGiua((string)$r['end_date'], $end)) : 0;
   if ($goi)
-    db()->prepare('UPDATE memberships SET package_id = ?, package_name = ?, days = ? WHERE id = ?')
+    $pdo->prepare('UPDATE memberships SET package_id = ?, package_name = ?, days = ? WHERE id = ?')
         ->execute([(int)$goi['id'], $goi['name'], (int)$goi['days'], $id]);
   gMemberRefresh((int)$r['member_id']);
+  $pdo->exec('COMMIT');
   shAudit((int)$u['id'], 'membership_save', "#$id " . ($goi ? "gói {$r['package_name']} → {$goi['name']}, " : '')
                                         . "{$r['start_date']}→{$r['end_date']} thành {$start}→$end"
-                                        . ($gia !== $giaCu ? ", tiền $giaCu → $gia" . ($r['close_id'] !== null ? ($vaoKet ? ' (chênh vào két)' : ' (không qua két)') : '') : ''));
-  out(['ok' => true, 'start_date' => $start, 'end_date' => $end]);
+                                        . ($gia !== $giaCu ? ", tiền $giaCu → $gia" . ($r['close_id'] !== null ? ($vaoKet ? ' (chênh vào két)' : ' (không qua két)') : '') : '')
+                                        . ($dich ? ", dời $dich gói nối sau" : ''));
+  out(['ok' => true, 'start_date' => $start, 'end_date' => $end, 'shifted' => $dich]);
 }
 
 /* Xoá gói đã bán: chỉ chủ / quản lý. Máy quầy bán gói, thu tiền rồi tự
@@ -1320,11 +1627,16 @@ case 'membership_del': {
   $st->execute([$id]);
   $r = $st->fetch();
   if (!$r) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
+  gDungDong($r);
   gDuocXoa($u, $r['close_id'] === null ? null : (int)$r['close_id'], $r['employee_id']);
+  db()->beginTransaction();
   db()->prepare('DELETE FROM memberships WHERE id = ?')->execute([$id]);
+  $dich = $r['start_date'] !== '' && $r['end_date'] !== ''
+        ? gDoiChuoi($r, (string)$r['end_date'], -gSoNgayGiua((string)$r['start_date'], (string)$r['end_date'])) : 0;
   gMemberRefresh((int)$r['member_id']);
-  shAudit((int)$u['id'], 'membership_del', "#$id mem#{$r['member_id']} {$r['package_name']} {$r['price']}");
-  out(['ok' => true]);
+  db()->commit();
+  shAudit((int)$u['id'], 'membership_del', "#$id mem#{$r['member_id']} {$r['package_name']} {$r['price']}" . ($dich ? " · dời $dich gói nối sau" : ''));
+  out(['ok' => true, 'shifted' => $dich]);
 }
 
 /* Chuyển từ phần mềm piGym sang: một file JSON dựng sẵn từ hai báo cáo xuất
@@ -2131,6 +2443,7 @@ case 'catalog_order': {
    nhiêu thì đặt đúng bấy nhiêu, ghi lại chênh lệch để biết hao hụt. */
 case 'stock_add': {
   $u    = shRequireManager();
+  gMoLuot();
   $id   = (int)inp('product_id', 0);
   $qty  = (int)inp('qty', 0);
   $kind = inp('kind') === 'kiem' ? 'kiem' : 'nhap';
@@ -2146,7 +2459,7 @@ case 'stock_add': {
   db()->prepare('INSERT INTO stock_moves (product_id, kind, qty, note, employee_id, created_at) VALUES (?,?,?,?,?,?)')
       ->execute([$id, $kind, $lech, trim((string)inp('note', '')), (int)$u['id'], time()]);
   shAudit((int)$u['id'], 'stock_' . $kind, "#$id {$p['name']} $lech");
-  out(['ok' => true, 'stock' => (int)$p['stock'] + $lech, 'diff' => $lech]);
+  gXongLuot(['ok' => true, 'stock' => (int)$p['stock'] + $lech, 'diff' => $lech]);
 }
 
 /* ===== quầy ===== */
@@ -2155,9 +2468,17 @@ case 'stock_add': {
    vẫn cho bán: số tồn có thể sai, khách thì đang cầm chai nước trên tay. */
 case 'sale_add': {
   $u     = shRequireUser();
+  gMoLuot();
   gPhaiNhanCa($u);
   $items = inp('items');
   if (!is_array($items) || !$items) out(['ok' => false, 'error' => 'Chưa chọn món nào.'], 400);
+
+  /* Không thu tiền: phòng tóc / phòng tập lấy dùng, tặng khách. Hàng trừ
+     kho, két không đổi, ghi rõ ai lấy — thay cho cách cũ là bán như thường
+     rồi ghi một khoản "Chi" cho két khớp (sổ chi phồng lên theo). */
+  $mien = inp('method') === 'free';
+  $choAi = $mien ? mb_substr(trim((string)inp('free_to', '')), 0, 60) : '';
+  if ($mien && $choAi === '') out(['ok' => false, 'error' => 'Chọn ai lấy hàng (phòng tóc, phòng tập…).'], 400);
 
   $lay  = db()->prepare('SELECT * FROM products WHERE id = ? AND active = 1');
   $dong = []; $tong = 0;
@@ -2167,14 +2488,17 @@ case 'sale_add': {
     $lay->execute([(int)($it['id'] ?? 0)]);
     $p = $lay->fetch();
     if (!$p || !(int)$p['sell']) out(['ok' => false, 'error' => 'Có món đã bị ẩn hoặc không bán — tải lại quầy.'], 409);
-    if ((int)$p['price'] <= 0) out(['ok' => false, 'error' => '"' . $p['name'] . '" chưa có giá bán.'], 400);
+    if ((int)$p['price'] <= 0 && !$mien) out(['ok' => false, 'error' => '"' . $p['name'] . '" chưa có giá bán.'], 400);
     $dong[] = [$p, $qty];
     $tong  += (int)$p['price'] * $qty;
   }
+  if (inp('expect') !== null && !$mien && (int)inp('expect') !== $tong) gGiaDoi('Đơn này', $tong);
 
   /* Ghi nợ: chỉ khách chủ đã bật "cho ghi nợ", và không quá hạn mức.
      Chủ / quản lý thì ghi nợ được cho bất kỳ ai. */
-  $cach = inp('method') === 'debt' ? 'debt' : gPhuongThuc(inp('method'));
+  $cach = $mien ? 'free' : (inp('method') === 'debt' ? 'debt' : gPhuongThuc(inp('method')));
+  $giaTri = $tong;
+  if ($mien) $tong = 0;
   $khach = null;
   if ($cach === 'debt') {
     $st = db()->prepare('SELECT * FROM members WHERE id = ?');
@@ -2193,9 +2517,8 @@ case 'sale_add': {
   }
 
   $pdo = db();
-  $pdo->beginTransaction();
-  $pdo->prepare('INSERT INTO sales (employee_id, total, method, member_id, note, created_at) VALUES (?,?,?,?,?,?)')
-      ->execute([(int)$u['id'], $tong, $cach, $khach ? (int)$khach['id'] : null, trim((string)inp('note', '')), time()]);
+  $pdo->prepare('INSERT INTO sales (employee_id, total, method, member_id, note, free_to, created_at) VALUES (?,?,?,?,?,?,?)')
+      ->execute([(int)$u['id'], $tong, $cach, $khach ? (int)$khach['id'] : null, trim((string)inp('note', '')), $choAi, time()]);
   $sid = (int)$pdo->lastInsertId();
   $ins = $pdo->prepare('INSERT INTO sale_items (sale_id, product_id, name, price, cost, qty) VALUES (?,?,?,?,?,?)');
   $tru = $pdo->prepare('UPDATE products SET stock = stock - ? WHERE id = ?');
@@ -2203,9 +2526,9 @@ case 'sale_add': {
     $ins->execute([$sid, (int)$p['id'], $p['name'], (int)$p['price'], (int)$p['cost'], $qty]);
     $tru->execute([$qty, (int)$p['id']]);
   }
-  $pdo->commit();
   if ($khach) shAudit((int)$u['id'], 'sale_debt', "#$sid {$khach['name']} $tong");
-  out(['ok' => true, 'id' => $sid, 'total' => $tong, 'debt' => $khach ? gNo((int)$khach['id']) : null,
+  if ($mien)  shAudit((int)$u['id'], 'sale_free', "#$sid $choAi trị giá $giaTri");
+  gXongLuot(['ok' => true, 'id' => $sid, 'total' => $tong, 'value' => $giaTri, 'free_to' => $choAi, 'debt' => $khach ? gNo((int)$khach['id']) : null,
        'member' => $khach ? $khach['name'] : null]);
 }
 
@@ -2220,23 +2543,109 @@ case 'sale_del': {
   $st->execute([$id]);
   $s = $st->fetch();
   if (!$s) out(['ok' => false, 'error' => 'Không tìm thấy đơn này.'], 404);
+  gDungDong($s);
   gDuocXoa($u, $s['close_id'] === null ? null : (int)$s['close_id'], $s['employee_id']);
+  if ($s['method'] === 'debt' && ($loi = gNoAm($s)) !== '') out(['ok' => false, 'error' => $loi], 409);
 
   $pdo = db();
   $pdo->beginTransaction();
   /* Trả hàng về kho — đơn bấm nhầm thì chai nước vẫn nằm trên kệ. */
   $st = $pdo->prepare('SELECT product_id, qty FROM sale_items WHERE sale_id = ?');
   $st->execute([$id]);
-  $cong = $pdo->prepare('UPDATE products SET stock = stock + ? WHERE id = ?');
-  foreach ($st->fetchAll() as $r) if ($r['product_id'] !== null) $cong->execute([(int)$r['qty'], (int)$r['product_id']]);
+  foreach ($st->fetchAll() as $r) gKhoTra($r['product_id'], (int)$r['qty'], (int)$s['created_at']);
   $pdo->prepare('DELETE FROM sales WHERE id = ?')->execute([$id]);
   $pdo->commit();
   shAudit((int)$u['id'], 'sale_del', "#$id {$s['total']}");
   out(['ok' => true]);
 }
 
+/* Bấm nhầm tiền mặt ↔ chuyển khoản lúc bán hàng / thu nợ: đổi lại ngay trong
+   ca. Chốt ca rồi thì thôi — tiền ca đó đã đếm và ký nhận. (Gói tập có lệnh
+   riêng là membership_method.) */
+case 'sale_method': {
+  $u  = shRequireUser();
+  $k  = (string)inp('kind', 'sale');
+  $b  = in_array($k, ['sale', 'debtpay'], true) ? gNhamBang($k) : null;
+  $id = (int)inp('id', 0);
+  $pt = (string)inp('method', '');
+  if (!$b || !in_array($pt, ['cash', 'transfer'], true)) out(['ok' => false, 'error' => 'Chỉ đổi giữa tiền mặt và chuyển khoản.'], 400);
+  $st = db()->prepare("SELECT * FROM {$b[0]} WHERE id = ?");
+  $st->execute([$id]);
+  $r = $st->fetch(); $st->closeCursor();
+  if (!$r) out(['ok' => false, 'error' => 'Khoản này không còn — có thể đã huỷ rồi.'], 404);
+  gDungDong($r);
+  if (!in_array($r['method'], ['cash', 'transfer'], true)) out(['ok' => false, 'error' => 'Khoản này không thu tiền ở quầy — không có gì để đổi.'], 400);
+  $st = db()->prepare("UPDATE {$b[0]} SET method = ? WHERE id = ? AND close_id IS NULL");
+  $st->execute([$pt, $id]);
+  if (!$st->rowCount()) out(['ok' => false, 'code' => 'closed', 'error' => 'Khoản này đã chốt ca rồi, không đổi được nữa.'], 403);
+  if ($r['method'] !== $pt) shAudit((int)$u['id'], 'sale_method', "$k #$id {$r[$b[1]]}: {$r['method']} → $pt");
+  out(['ok' => true]);
+}
+
+/* Quầy báo nhầm một khoản của ca đang mở: đơn hàng, gói tập, khách trả nợ. */
+case 'void_add': {
+  $u  = shRequireUser();
+  $k  = (string)inp('kind', '');
+  $b  = gNhamBang($k);
+  $id = (int)inp('id', 0);
+  $ly = mb_substr(trim((string)inp('reason', '')), 0, 200);
+  if (!$b) out(['ok' => false, 'error' => 'Khoản này không báo nhầm được.'], 400);
+  if ($ly === '') out(['ok' => false, 'error' => 'Ghi vì sao nhầm để quản lý biết.'], 400);
+  $pdo = db();
+  $pdo->exec('BEGIN IMMEDIATE');
+  try {
+    $st = $pdo->prepare("SELECT * FROM {$b[0]} WHERE id = ?");
+    $st->execute([$id]);
+    $r = $st->fetch();
+    if (!$r || $r['close_id'] !== null) {
+      $pdo->exec('ROLLBACK');
+      out(['ok' => false, 'error' => $r ? 'Khoản này đã chốt ca rồi — nhờ quản lý xử lý.' : 'Khoản này không còn — có thể đã huỷ rồi.'], $r ? 403 : 404);
+    }
+    if (inp('at') !== null && (int)inp('at') !== (int)$r['created_at']) { $pdo->exec('ROLLBACK'); gDungDong($r); }
+    if ($k === 'sale' && $r['method'] === 'debt' && ($loi = gNoAm($r)) !== '') { $pdo->exec('ROLLBACK'); out(['ok' => false, 'error' => $loi], 409); }
+    $vid = gNhamCat($k, $r, $ly, $u);
+    $pdo->exec('COMMIT');
+  } catch (Throwable $e) {
+    try { $pdo->exec('ROLLBACK'); } catch (Throwable $e2) {}
+    throw $e;
+  }
+  shAudit((int)$u['id'], 'void_add', "$k#$id {$r[$b[1]]} — $ly");
+  out(['ok' => true, 'id' => $vid]);
+}
+
+/* Quản lý xem khoản báo nhầm: ok = 1 đồng ý huỷ; ok = 0 không đúng, trả
+   khoản về đúng ca cũ. Quầy chỉ "lấy lại" (undo) được khoản mình vừa báo,
+   khi ca đó chưa chốt và quản lý chưa xem. */
+case 'void_decide': {
+  $u    = shRequireUser();
+  $lui  = (bool)inp('undo');
+  if (!$lui && !gLaQuanLy($u)) out(['ok' => false, 'error' => 'Duyệt khoản báo nhầm cần quản lý.'], 403);
+  $duyet = !$lui && (bool)inp('ok');
+  $pdo = db();
+  $pdo->exec('BEGIN IMMEDIATE');
+  try {
+    $st = $pdo->prepare('SELECT * FROM void_requests WHERE id = ?');
+    $st->execute([(int)inp('id', 0)]);
+    $v = $st->fetch();
+    $loi = !$v ? 'Không tìm thấy khoản này.' : ($v['status'] !== 'pending' ? 'Khoản này đã xử lý rồi — tải lại trang.'
+         : ($lui && !gLaQuanLy($u) && $v['close_id'] !== null ? 'Ca đó đã chốt — nhờ quản lý.' : ''));
+    if ($loi === '' && !$duyet) $loi = gNhamTra($v);
+    if ($loi !== '') { $pdo->exec('ROLLBACK'); out(['ok' => false, 'error' => $loi], 409); }
+    $tt = $duyet ? 'ok' : ($lui ? 'undo' : 'back');
+    $pdo->prepare('UPDATE void_requests SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?')
+        ->execute([$tt, (int)$u['id'], time(), (int)$v['id']]);
+    $pdo->exec('COMMIT');
+  } catch (Throwable $e) {
+    try { $pdo->exec('ROLLBACK'); } catch (Throwable $e2) {}
+    throw $e;
+  }
+  shAudit((int)$u['id'], 'void_' . $tt, "#{$v['id']} {$v['what']} {$v['amount']}");
+  out(['ok' => true, 'status' => $tt]);
+}
+
 case 'expense_add': {
   $u      = shRequireUser();
+  gMoLuot();
   gPhaiNhanCa($u);
   $thu    = inp('kind') === 'thu';
   $amount = (int)inp('amount', 0);
@@ -2244,10 +2653,15 @@ case 'expense_add': {
   if ($amount <= 0) out(['ok' => false, 'error' => $thu ? 'Chưa nhập số tiền thu vào.' : 'Chưa nhập số tiền chi.'], 400);
   if ($amount > 100000000) out(['ok' => false, 'error' => 'Số tiền lớn quá — kiểm lại.'], 400);
   if ($reason === '') out(['ok' => false, 'error' => $thu ? 'Ghi tiền này ở đâu ra — ai đưa, vì sao.' : 'Ghi lý do chi — mua gì, cho ai.'], 400);
+  /* Không ai chi được nhiều hơn số tiền đang có trong két: gần như luôn là gõ
+     dư số 0, và két thành số âm thì tới lúc chốt ca mới lòi ra. */
+  if (!$thu && $amount > ($co = (int)gDrawer()['expected_cash']))
+    out(['ok' => false, 'error' => 'Két chỉ có ' . number_format(max(0, $co), 0, ',', '.') . 'đ, không đủ chi '
+         . number_format($amount, 0, ',', '.') . 'đ — xem lại số tiền.'], 400);
   db()->prepare('INSERT INTO expenses (employee_id, amount, reason, kind, created_at) VALUES (?,?,?,?,?)')
       ->execute([(int)$u['id'], $amount, mb_substr($reason, 0, 200), $thu ? 'thu' : 'chi', time()]);
   shAudit((int)$u['id'], $thu ? 'income_add' : 'expense_add', "$amount $reason");
-  out(['ok' => true]);
+  gXongLuot(['ok' => true]);
 }
 
 /* Chủ / quản lý chỉnh tiền đầu ca từ xa. Gõ số tiền đầu ca ĐÚNG (số thật
@@ -2263,7 +2677,9 @@ case 'cash_adjust': {
   $pdo->exec('BEGIN IMMEDIATE');
   try {
     $d  = gDrawer();
-    $cu = $d['opening_cash'] + $d['adjust_cash'];
+    /* Đã có người nhận ca thì số đầu ca là số họ ĐẾM ĐƯỢC, nên phải kể cả
+       khoản lệch lúc nhận. Quên khoản đó thì chỉnh một lần là lệch hai lần. */
+    $cu = $d['opening_cash'] + $d['adjust_cash'] + $d['open_adjust'];
     if (inp('from') !== null && (int)inp('from') !== $cu) {
       $pdo->exec('ROLLBACK');
       out(['ok' => false, 'code' => 'changed', 'error' => 'Tiền đầu ca vừa đổi thành '
@@ -2291,6 +2707,16 @@ case 'expense_del': {
   $x = $st->fetch();
   if (!$x) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
   if ($x['kind'] === 'dc' && !gLaQuanLy($u)) out(['ok' => false, 'error' => 'Chỉ quản lý mới huỷ được khoản chỉnh tiền đầu ca.'], 403);
+  gDungDong($x);
+  /* Chỉnh xong rồi mới có người nhận ca: họ đã đếm két theo số đã chỉnh. Huỷ
+     khoản chỉnh lúc này thì số "phải có" tụt đi trong khi tiền trong két vẫn
+     nguyên — thành lệch giả. */
+  if ($x['kind'] === 'dc' && $x['close_id'] === null) {
+    $st = db()->prepare("SELECT 1 FROM shift_checks WHERE kind = 'open' AND close_id IS NULL AND at >= ? LIMIT 1");
+    $st->execute([(int)$x['created_at']]);
+    if ($st->fetchColumn())
+      out(['ok' => false, 'error' => 'Sau khi chỉnh đã có người đếm két nhận ca — không huỷ khoản này được nữa. Số đầu ca còn sai thì bấm "Chỉnh tiền đầu ca" gõ lại số đúng.'], 409);
+  }
   gDuocXoa($u, $x['close_id'] === null ? null : (int)$x['close_id'], $x['employee_id']);
   db()->prepare('DELETE FROM expenses WHERE id = ?')->execute([$id]);
   shAudit((int)$u['id'], 'expense_del', "#$id {$x['kind']} {$x['amount']} {$x['reason']}");
@@ -2301,6 +2727,7 @@ case 'drawer': {
   $u = shRequireUser();
   $d = gDrawer();
   out(['ok' => true, 'drawer' => $d, 'items' => array_slice(gDrawerItems(null, $u), 0, 150),
+       'voids' => gNhamDs("v.close_id IS NULL AND v.status <> 'undo'"), 'free_who' => gAiLay(),
        /* Bước đối chiếu piGym lúc chốt ca: tắt từ 30/11 (quán bỏ piGym, quét
           vân tay ngay trên web). Bật lại: settings pg_check = '1'. */
        'pg_check' => shSetting('pg_check', '0') === '1',
@@ -2438,7 +2865,7 @@ case 'drawer_close': {
     $pgSo = inp('pg_count');
     $pdo->prepare('UPDATE shift_closes SET pg_count = ?, pg_app = ? WHERE id = ?')
         ->execute([$pgSo === null || $pgSo === '' || !is_numeric($pgSo) ? -1 : max(0, (int)$pgSo), count($dsPg), $cid]);
-    foreach (['sales', 'memberships', 'expenses', 'shift_checks', 'debt_payments'] as $b)
+    foreach (['sales', 'memberships', 'expenses', 'shift_checks', 'debt_payments', 'void_requests'] as $b)
       $pdo->exec("UPDATE $b SET close_id = $cid WHERE close_id IS NULL");
     /* Biên bản đếm hàng lúc chốt — gắn thẳng vào lần chốt này. */
     $pdo->prepare("INSERT INTO shift_checks (kind, close_id, work_date, shift_id, shift_name, employee_id, at,
@@ -2498,7 +2925,7 @@ case 'drawer_rut': {
                    $counted - $d['expected_cash'], $de, $d['open_adjust'], $de, trim((string)inp('note', '')),
                    $d['debt_cash'], $d['debt_transfer'], $d['debt_sale'], $d['income_cash'], $d['adjust_cash']]);
     $cid = (int)$pdo->lastInsertId();
-    foreach (['sales', 'memberships', 'expenses', 'shift_checks', 'debt_payments'] as $b)
+    foreach (['sales', 'memberships', 'expenses', 'shift_checks', 'debt_payments', 'void_requests'] as $b)
       $pdo->exec("UPDATE $b SET close_id = $cid WHERE close_id IS NULL");
     $pdo->exec('COMMIT');
   } catch (Throwable $e) {
@@ -2564,6 +2991,7 @@ case 'close_get': {
                         WHERE c.close_id = ? ORDER BY c.at');
   $st->execute([$id]);
   out(['ok' => true, 'close' => $c, 'items' => gDrawerItems($id, $u),
+       'voids' => gNhamDs("v.status <> 'undo' AND v.close_id = " . (int)$id),
        'checks' => array_map('gLanDem', $st->fetchAll())]);
 }
 
@@ -2656,7 +3084,7 @@ case 'close_day': {
 case 'revenue': {
   shRequireManager();
   $thang = (string)inp('month', date('Y-m'));
-  if (!preg_match('/^\d{4}-\d{2}$/', $thang)) $thang = date('Y-m');
+  if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $thang)) $thang = date('Y-m');
   $tu  = strtotime("$thang-01 00:00:00");
   $den = strtotime(date('Y-m-d', $tu) . ' +1 month');
 
@@ -2684,13 +3112,35 @@ case 'revenue': {
                               SUM(CASE WHEN i.cost > 0 THEN i.qty * (i.price - i.cost) ELSE 0 END) profit,
                               SUM(CASE WHEN i.cost > 0 THEN 0 ELSE 1 END) no_cost
                          FROM sale_items i JOIN sales s ON s.id = i.sale_id
-                        WHERE s.created_at >= ? AND s.created_at < ?
+                        WHERE s.method <> \'free\' AND s.created_at >= ? AND s.created_at < ?
                         GROUP BY i.name ORDER BY revenue DESC');
   $st->execute([$tu, $den]);
   $mon = array_map(function ($r) {
     return ['name' => $r['name'], 'qty' => (int)$r['qty'], 'revenue' => (int)$r['revenue'],
             'profit' => (int)$r['no_cost'] > 0 ? null : (int)$r['profit']];
   }, $st->fetchAll());
+
+  /* Hàng không thu tiền trong tháng, gom theo ai lấy — cuối tháng tính với
+     phòng tóc, hoặc xem phòng tập dùng hết bao nhiêu. */
+  $mien = [];
+  foreach ($lay("SELECT s.id, s.free_to, i.name, i.qty, i.price, i.cost FROM sales s JOIN sale_items i ON i.sale_id = s.id
+                  WHERE s.method = 'free' AND s.created_at >= ? AND s.created_at < ? ORDER BY s.created_at") as $r) {
+    $k = $r['free_to'];
+    if (!isset($mien[$k])) $mien[$k] = ['to' => $k, 'qty' => 0, 'value' => 0, 'cost' => 0, 'no_cost' => false, 'items' => [], 'don' => []];
+    $mien[$k]['qty']   += (int)$r['qty'];
+    $mien[$k]['value'] += (int)$r['qty'] * (int)$r['price'];
+    $mien[$k]['cost']  += (int)$r['qty'] * (int)$r['cost'];
+    if ((int)$r['cost'] <= 0) $mien[$k]['no_cost'] = true;
+    $mien[$k]['items'][$r['name']] = ($mien[$k]['items'][$r['name']] ?? 0) + (int)$r['qty'];
+    $mien[$k]['don'][$r['id']] = 1;
+  }
+  $mien = array_values(array_map(function ($m) {
+    arsort($m['items']);
+    $m['n'] = count($m['don']); unset($m['don']);
+    $m['items'] = array_map(function ($t, $q) { return ['name' => (string)$t, 'qty' => $q]; }, array_keys($m['items']), $m['items']);
+    return $m;
+  }, $mien));
+  usort($mien, function ($a, $b) { return $b['value'] <=> $a['value']; });
 
   /* Hội viên mới = người có lần đóng tiền ĐẦU TIÊN rơi vào tháng này.
 
@@ -2722,7 +3172,7 @@ case 'revenue': {
   }, $st->fetchAll());
 
   out(['ok' => true, 'month' => $thang, 'days' => array_values($ngay), 'total' => $tong,
-       'products' => $mon, 'closes' => $chot, 'debt_open' => (int)db()->query("SELECT
+       'products' => $mon, 'free' => $mien, 'closes' => $chot, 'debt_open' => (int)db()->query("SELECT
           COALESCE((SELECT SUM(total) FROM sales WHERE method = 'debt'), 0)
         - COALESCE((SELECT SUM(amount) FROM debt_payments), 0)")->fetchColumn(),
        'memberships' => count(array_filter($mem, function ($r) { return $r['kind'] === 'goi'; })),
@@ -2730,6 +3180,59 @@ case 'revenue': {
 }
 
 /* Ô tóm tắt trên đầu màn "Hôm nay" của chủ. */
+/* Danh sách nhắc gia hạn + tháng này nhắc bao nhiêu người, bao nhiêu người quay lại. */
+case 'renew_list': {
+  shRequireManager();
+  $dau = strtotime(date('Y-m-01', strtotime(shToday())) . ' 00:00:00');
+  $st = db()->prepare('SELECT COUNT(DISTINCT member_id) FROM renew_notes WHERE created_at >= ?');
+  $st->execute([$dau]);
+  $nhac = (int)$st->fetchColumn();
+  $st = db()->prepare("SELECT COUNT(DISTINCT x.member_id) n, COALESCE(SUM(x.price), 0) t FROM memberships x
+                        WHERE x.kind = 'goi' AND x.method IN ('cash','transfer') AND x.created_at >= ?
+                          AND EXISTS (SELECT 1 FROM renew_notes n WHERE n.member_id = x.member_id AND n.created_at < x.created_at AND n.created_at >= ?)");
+  $st->execute([$dau, $dau]);
+  $lai = $st->fetch();
+  out(['ok' => true, 'rows' => gNhacList(), 'before' => NHAC_TRUOC, 'after' => NHAC_SAU,
+       'month' => ['nhac' => $nhac, 'lai' => (int)$lai['n'], 'tien' => (int)$lai['t']],
+       'mau' => ['truoc' => (string)shSetting('gym_nhac_truoc', ''), 'sau' => (string)shSetting('gym_nhac_sau', '')]]);
+}
+
+/* Đánh dấu đã nhắc (hoặc bỏ lần vừa đánh dấu). Bấm hai lần trong 10 phút —
+   nhắn Zalo rồi gọi luôn — chỉ tính một. */
+case 'renew_mark': {
+  $u  = shRequireManager();
+  $st = db()->prepare('SELECT id, end_date FROM members WHERE id = ?');
+  $st->execute([(int)inp('member_id', 0)]);
+  $m = $st->fetch();
+  if (!$m) out(['ok' => false, 'error' => 'Không tìm thấy hội viên này.'], 404);
+  $st = db()->prepare('SELECT id, created_at FROM renew_notes WHERE member_id = ? AND end_date = ? ORDER BY created_at DESC, id DESC LIMIT 1');
+  $st->execute([(int)$m['id'], $m['end_date']]);
+  $cu = $st->fetch();
+  if (inp('undo')) {
+    if ($cu) db()->prepare('DELETE FROM renew_notes WHERE id = ?')->execute([(int)$cu['id']]);
+    /* Người khác đã nhắc từ trước thì vẫn còn lần đó. */
+    out(['ok' => true, 'nhac' => gNhacCuoi((int)$m['id'], (string)$m['end_date'])]);
+  }
+  $nay = time();
+  if ($cu && $nay - (int)$cu['created_at'] < 600) $nay = (int)$cu['created_at'];
+  else db()->prepare('INSERT INTO renew_notes (member_id, end_date, employee_id, created_at) VALUES (?,?,?,?)')
+           ->execute([(int)$m['id'], $m['end_date'], (int)$u['id'], $nay]);
+  out(['ok' => true, 'nhac' => ['at' => $nay, 'who' => $u['name']]]);
+}
+
+/* Câu nhắn mẫu. Để trống = dùng mẫu gốc của app. */
+case 'renew_template': {
+  $u = shRequireManager();
+  $mau = [];
+  foreach (['truoc', 'sau'] as $k) {
+    $v = inp($k, '');
+    $mau[$k] = is_string($v) ? mb_substr(trim($v), 0, 600) : '';
+    shSetSetting('gym_nhac_' . $k, $mau[$k]);
+  }
+  shAudit((int)$u['id'], 'renew_template', '');
+  out(['ok' => true, 'mau' => $mau]);
+}
+
 case 'gym_today': {
   shRequireManager();
   $nay = shToday();
@@ -2747,6 +3250,12 @@ case 'gym_today': {
     'drawer'  => gDrawer(),
     'cards'   => (int)db()->query("SELECT COUNT(*) FROM member_cards WHERE status = 'pending'")->fetchColumn(),
     'fp_cho'  => (int)db()->query("SELECT COUNT(*) FROM member_fps_old WHERE status = ''")->fetchColumn(),
+    'voids'   => gNhamDs("v.status = 'pending'"),
+    'nhac'    => (function () {
+      $c = array_filter(gNhacList(), function ($r) { return !$r['nhac']; });
+      $sap = count(array_filter($c, function ($r) { return $r['left'] > 0; }));
+      return ['sap' => $sap, 'het' => count($c) - $sap];
+    })(),
   ]);
 }
 
@@ -2815,6 +3324,7 @@ case 'debt_members': {
 /* Khách trả nợ: tiền vào két ca đang mở. */
 case 'debt_pay': {
   $u = shRequireUser();
+  gMoLuot();
   gPhaiNhanCa($u);
   $mid = (int)inp('member_id', 0);
   $st  = db()->prepare('SELECT name FROM members WHERE id = ?');
@@ -2828,7 +3338,7 @@ case 'debt_pay': {
   db()->prepare('INSERT INTO debt_payments (member_id, amount, method, employee_id, note, created_at) VALUES (?,?,?,?,?,?)')
       ->execute([$mid, $tien, gPhuongThuc(inp('method')), (int)$u['id'], trim((string)inp('note', '')), time()]);
   shAudit((int)$u['id'], 'debt_pay', "#$mid $ten $tien");
-  out(['ok' => true, 'debt' => gNo($mid)]);
+  gXongLuot(['ok' => true, 'debt' => gNo($mid)]);
 }
 
 case 'debt_pay_del': {
@@ -2905,8 +3415,15 @@ case 'card_review': {
   $tt = $duyet ? 'ok' : 'rejected';
   db()->prepare('UPDATE member_cards SET status = ?, valid_until = ?, note = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?')
       ->execute([$tt, $duyet ? $han : '', $ghi, (int)$u['id'], time(), (int)$c['id']]);
+  /* Khách gửi hai thẻ (chụp mờ, gửi lại): duyệt tấm này, từ chối tấm kia thì
+     vẫn là ĐÃ DUYỆT. Trước đây tấm nào xem sau là đè lên tấm xem trước. */
+  $st = db()->prepare("SELECT status, valid_until, note FROM member_cards WHERE member_id = ? AND status IN ('ok', 'pending', 'rejected')
+                        ORDER BY CASE WHEN status = 'ok' AND valid_until >= ? THEN 0 WHEN status = 'pending' THEN 1 ELSE 2 END,
+                                 valid_until DESC, reviewed_at DESC, id DESC LIMIT 1");
+  $st->execute([(int)$c['member_id'], shToday()]);
+  $nay = $st->fetch() ?: ['status' => $tt, 'valid_until' => $duyet ? $han : '', 'note' => $ghi];
   db()->prepare('UPDATE members SET student = ?, student_until = ?, student_note = ? WHERE id = ?')
-      ->execute([$tt, $duyet ? $han : '', $ghi, (int)$c['member_id']]);
+      ->execute([$nay['status'], $nay['valid_until'], $nay['note'], (int)$c['member_id']]);
   shAudit((int)$u['id'], 'card_review', "#{$c['member_id']} $tt $han $ghi");
   out(['ok' => true]);
 }

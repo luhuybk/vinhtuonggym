@@ -42,21 +42,10 @@ $ketQua = [];
 /* Cùng một hàm với index.php (xem giải thích ở shDongCaQuen). */
 foreach (shDongCaQuen() as $dong) $ketQua[] = $dong;
 
-/* ---------------- dọn phiên đăng nhập quá cũ ---------------- */
+/* ---------------- dọn phiên cũ, nhật ký cũ ---------------- */
 
-/* Máy nào không dùng tới 90 ngày thì coi như bỏ. Giữ lại chỉ tổ để một
-   cái điện thoại cũ bán đi rồi vẫn vào được app. */
-$st = db()->prepare('DELETE FROM sessions WHERE last_seen < ?');
-$st->execute([$now - 90 * 86400]);
-if ($st->rowCount()) $ketQua[] = 'xoá ' . $st->rowCount() . ' phiên đăng nhập bỏ lâu';
-
-/* ---------------- dọn nhật ký quá cũ ---------------- */
-
-/* Giữ một năm là đủ để tra lại chuyện lương má; lâu hơn thì file cơ sở
-   dữ liệu phình ra mà không ai đọc tới. */
-$st = db()->prepare('DELETE FROM audit_log WHERE created_at < ?');
-$st->execute([$now - 365 * 86400]);
-if ($st->rowCount()) $ketQua[] = 'xoá ' . $st->rowCount() . ' dòng nhật ký cũ';
+/* Cùng một hàm với index.php (chạy kèm lần sao lưu mỗi ngày). */
+foreach (shDonDep() as $dong) $ketQua[] = $dong;
 
 /* ---------------- sao lưu mỗi ngày ---------------- */
 

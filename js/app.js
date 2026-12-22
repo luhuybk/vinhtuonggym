@@ -26,6 +26,20 @@ const doiSo = v => {
   return isFinite(n) ? n : 0;
 };
 
+/* Ô ghi theo NGHÌN đồng (hệ số giờ, thưởng, hỗ trợ xăng…): 18 = 18.000đ.
+   Người quen gõ đủ số — "300.000", "1.500.000", "300000", "1tr5" — thì hiểu
+   là đồng, đừng nhân lên thành 300 triệu. (doiTien nằm ở gym.js.) */
+const doiK = v => {
+  const t = String(v == null ? '' : v).toLowerCase().replace(/[\sđ₫]|vnd/g, '');
+  if (t[0] === '-') return -doiK(t.slice(1)) || 0;              /* khoản trừ */
+  if (/tr/.test(t)) return doiTien(t) / 1000;
+  if (/^\d{1,3}([.,]\d{3})+$/.test(t)) return Number(t.replace(/[.,]/g, '')) / 1000;
+  const n = /(k|nghìn|ngàn)$/.test(t) ? doiTien(t) / 1000 : doiSo(t);
+  return n >= 10000 ? n / 1000 : n;                             /* "300000" không chấm */
+};
+/* Số để đặt lại vào ô gõ: không chấm hàng nghìn, thập phân dùng dấu phẩy. */
+const soGo = n => n ? String(n).replace('.', ',') : '';
+
 const App = {
   tab: 'home',
   week: null,      /* tuần đang xem, dùng chung cho Ca rảnh và Xếp ca */
@@ -52,8 +66,14 @@ const App = {
     /* App đang mở sẵn mà bấm link "…#sotay-4" (từ Zalo) thì trang không tải
        lại — phải tự nghe đổi địa chỉ mới nhảy tới đúng điều. */
     window.addEventListener('hashchange', () => {
-      if (API.token && /^#sotay/.test(location.hash) && this.tabVao() === 'soTay') this.go('soTay');
+      if (!API.token || !/^#sotay/.test(location.hash)) return;
+      this._lop++;                       /* trình duyệt vừa thêm một mốc vì đổi địa chỉ */
+      if (this.tabVao() === 'soTay') this.go('soTay');
     });
+    this._lop = (history.state && history.state.vt) || 0;
+    history.replaceState({vt: this._lop}, '');
+    window.addEventListener('popstate', e => this.luiMay(e));
+    document.addEventListener('visibilitychange', () => this.moLai());
 
     /* Máy quầy không có tài khoản, chỉ có khoá — vào thẳng màn hình mã. */
     if (API.kioskToken && !API.token){
@@ -78,7 +98,7 @@ const App = {
     if (!m || !API.token) return this.tabDau();
     this.stDen = m[1] ? (/^\d+$/.test(m[1]) ? Number(m[1]) : m[1].toUpperCase()) : null;
     this.stNhom = ''; this.stXep = false;
-    history.replaceState(null, '', location.pathname);
+    history.replaceState({vt: this._lop || 0}, '', location.pathname);
     return 'soTay';
   },
 
@@ -93,6 +113,72 @@ const App = {
     this.emp = null; this.payBp = undefined; this.boPhan = null; this.availBp = undefined;
     this.week = null; this.day = null;
     this.cart = {}; this.gc = null; this.gcRes = null; this.memQ = ''; this.memLuuY = '';
+    this._availCho = null; this.nhacGiu = 0;
+  },
+
+  /* App để mở qua đêm (điện thoại không tắt hẳn app): tuần, ngày, tháng đang
+     xem là của hôm trước — sang ngày mới thì quên đi, để máy chủ mở đúng
+     tuần / tháng này. */
+  quaNgay(){
+    const nay = ngayVN(new Date());
+    if (this._ngay && this._ngay !== nay){
+      this.week = null; this.day = null; this.cdDate = null;
+      this.data.month = undefined;
+      if (this.nl) Object.assign(this.nl, {ngay: null, nv: 0, moc: 0, lam: ''});
+    }
+    this._ngay = nay;
+  },
+
+  /* Mở lại app sau khi cất đi hơn một phút: hai màn chỉ để nhìn thì tải lại
+     số mới. Màn có ô đang gõ thì để yên. */
+  moLai(){
+    if (document.hidden){ this._cat = Date.now(); this.luuNhapAvail(); return; }
+    const lau = this._cat ? Date.now() - this._cat : 0;
+    this._cat = 0;
+    if (!API.token || lau < 60000 || this.busy || !['today', 'home'].includes(this.tab)) return;
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes((document.activeElement || {}).tagName)) return;
+    this.render();
+  },
+
+  /* ---------------- nút Back của máy ----------------
+
+     Nút Back trên Android, vuốt cạnh trên iPhone, nút Back của chuột: trước
+     đây là thoát thẳng khỏi app, đang xem hồ sơ khách cũng văng ra ngoài.
+     Giờ Back làm đúng việc của nút "‹" trên màn hình: về màn cha; ở màn đầu
+     thì báo "bấm lần nữa để thoát".
+
+     Mỗi lần người dùng bấm sang màn khác, app thêm một mốc vào lịch sử
+     trình duyệt (tối đa 6). Mốc chỉ để đếm, KHÔNG nhớ là màn nào — nên
+     không bao giờ quay ngược vào tờ phiếu đã thu tiền xong. */
+  themMoc(){
+    if (!this._bam || this._lop >= 6) return;
+    this._lop++;
+    history.pushState({vt: this._lop}, '');
+  },
+
+  luiMay(e){
+    if (/^#sotay/.test(location.hash)) return;
+    const con = (e.state && e.state.vt) || 0;
+    const lui = con < this._lop;
+    this._lop = con;
+    if (!lui || !API.token) return;            /* bấm Tiến, hoặc máy chỉ hiện mã */
+    if (this._raHan){ this._raHan = false; return; }
+    /* Chrome bỏ qua mọi mốc thêm vào sau nút Back mà chưa có cú chạm nào,
+       nên từ đây tới lần chạm kế tiếp thì đừng thêm. */
+    this._bam = false;
+
+    const hop = document.getElementById('vtHop');
+    if (hop && !hop.hidden && typeof VanTay !== 'undefined') return VanTay.dongHop();
+    if (this.tab === 'giaoca' && this.gc && this.gc.step > 1){
+      const truoc = document.querySelector('[data-act="gcStep"]');
+      if (truoc && truoc.textContent.includes('‹')) return truoc.click();
+    }
+    const nut = document.querySelector('#view .lui, #view [data-act="back"]');
+    if (nut) return nut.click();
+    if (this.tab !== this.tabDau())
+      return this.go(this.cacTab().some(t => t.id === this.tab) ? this.tabDau() : this.tabCha(this.tab));
+    if (con){ this._raHan = true; history.go(-con); }
+    toast('Bấm Back lần nữa để thoát');
   },
 
   /* ---------------- vẽ ---------------- */
@@ -103,16 +189,31 @@ const App = {
      chạy song song thì lượt nào hỏi lâu hơn sẽ ghi đè lên lượt mới hơn —
      màn hình hiện một đằng, App.tab ghi một nẻo, và bấm tiếp thì trúng
      nút của màn hình cũ. Xếp hàng thì lượt cuối luôn thắng. */
+  /* KHÔNG gọi render() từ bên trong _render(): nó xếp hàng sau chính mình, chờ
+     mãi mãi. Muốn đổi màn giữa chừng thì `return this._render()`. */
   render(){
+    /* Đã có một lượt chờ sẵn mà chưa chạy thì thôi: lượt đó lúc chạy sẽ vẽ
+       đúng trạng thái mới nhất, khỏi hỏi máy chủ hai lần. */
+    if (this._cho) return this._hang;
+    this._cho = true;
+    /* Chờ quá 0,35 giây thì hiện vạch chạy trên đầu — mạng chậm thì biết là
+       app đang tải chứ không phải bấm trượt. */
+    if (!this._vach) this._vach = setTimeout(() => document.documentElement.classList.add('dangtai'), 350);
     this._hang = (this._hang || Promise.resolve())
-      .then(() => this._render())
-      .catch(() => {});
+      .then(() => { this._cho = false; return this._render(); })
+      .catch(() => {})
+      .then(() => {
+        if (this._cho) return;
+        clearTimeout(this._vach); this._vach = null;
+        document.documentElement.classList.remove('dangtai');
+      });
     return this._hang;
   },
 
   async _render(){
     const view = document.getElementById('view');
     const tabs = document.getElementById('tabs');
+    this.quaNgay();
 
     if (!API.token){
       tabs.hidden = true;
@@ -140,6 +241,7 @@ const App = {
           if (this.boPhan != null &&
               !(st.departments || []).some(d => d.id === this.boPhan)) this.boPhan = null;
           view.innerHTML = Views.home(st, this.boPhan, f);
+          this.nhacDangNhap(view);
           this.theoDoiHome(st, f);
           /* Sổ tay có điều mới / câu hỏi của mình vừa được trả lời. */
           if (st.sotay && (st.sotay.moi || st.sotay.tra_loi)){
@@ -151,7 +253,7 @@ const App = {
           API.call('my_payslips').then(r => {
             const m = (r.rows || []).find(x => !x.seen);
             const w = view.querySelector('.wrap');
-            if (m && w && this.tab === 'home' && !w.querySelector('.luongmoi'))
+            if (m && w && this.tab === 'home' && !w.querySelector('[data-act="luongThang"]'))
               w.insertAdjacentHTML('afterbegin', `<button class="card luongmoi" data-act="luongThang" data-id="${m.month}">
                 💰 <b>Có bảng lương tháng ${Number(m.month.slice(5))}</b><span class="dim">Bấm để xem ›</span></button>`);
           }).catch(() => {});
@@ -252,13 +354,14 @@ const App = {
              mọi thứ cần thiết đã nằm trong sheet1 rồi. */
           const sh = this.data.sheet1;
           const r  = sh && sh.rows.find(x => x.day === this.editDay);
-          if (!r){ this.tab = 'me'; return this.render(); }
+          if (!r){ this.tab = 'me'; return this._render(); }
           view.innerHTML = Views.attEdit({
-            employee: sh.employee, date: r.date, rows: r.list || [],
+            employee: sh.employee, date: r.date, rows: r.list || [], ve: this.suaVe,
             /* Bỏ dòng "Chưa ghi bộ phận" (id 0) — nó là tình trạng cần sửa,
                không phải một bên để chọn. */
             departments: (sh.departments || []).filter(b => b.id > 0)
           });
+          this.wireAttEdit();
           break;
         }
         case 'today': {
@@ -266,6 +369,7 @@ const App = {
           const [t, g] = await Promise.all([
             API.call('today'), API.call('gym_today').catch(() => null)]);
           view.innerHTML = Views.today(t, g);
+          this.nhacDangNhap(view);
           break;
         }
         case 'timesheet':
@@ -295,7 +399,8 @@ const App = {
           if (this.payAll === undefined) this.payAll = true;
           if (this.payAll){
             this.data.paySum = await API.call('payroll_summary', {month: this.data.month || undefined});
-            view.innerHTML = Views.payrollAll(this.data.paySum, ds);
+            view.innerHTML = Views.payrollAll(this.data.paySum,
+              ds.concat(this.data.paySum.rows.filter(r => !r.active).map(r => ({id: r.id, name: r.name, nghi: 1}))));
             this.wireMonth();
             break;
           }
@@ -307,14 +412,18 @@ const App = {
           /* Máy chủ trả về bảng nó thật sự mở — có thể khác bảng mình xin,
              ví dụ đổi sang người khác thì bên cũ không còn nữa. */
           this.payBp = this.data.pay.department_id;
-          this.data.pay.status = (await API.call('payroll_status', {month: this.data.pay.month}).catch(() => ({}))).status || {};
-          view.innerHTML = Views.payroll(this.data.pay, ds);
+          const tt = await API.call('payroll_status', {month: this.data.pay.month}).catch(() => ({}));
+          this.data.pay.status = tt.status || {};
+          view.innerHTML = Views.payroll(this.data.pay, ds.concat((tt.nghi || []).map(e => ({...e, nghi: 1}))));
           this.wireMonth();
           this.wirePayroll(); this.wireLevel();
           break;
         }
         case 'ngoaiLuong':
           await this.renderNgoaiLuong(view);
+          break;
+        case 'nhacHan':
+          await this.moNhac(view);
           break;
         case 'baoHanh': case 'baoHanhXem': case 'baoHanhEdit':
           await this.renderBaoHanh(view);
@@ -330,14 +439,27 @@ const App = {
     }catch(e){
       if (API.token) view.innerHTML =
         `<div class="wrap"><div class="card"><b>Không tải được</b>
-         <p class="muted">${e.message}</p>
+         <p class="muted">${e.cham ? 'Mạng đang chậm, máy chủ chưa trả lời. Đợi một chút rồi bấm Thử lại.' : esc(e.message)}</p>
          <button class="btn" data-act="reload">Thử lại</button></div></div>`;
     }
+    this.themLui(view);
+  },
+
+  /* Mở từ "Thêm" ra thì màn nào cũng phải có lối lùi ở góc trên: iPhone
+     không có phím Back, mà nhìn xuống tìm chữ "Thêm" thì phải nghĩ. */
+  themLui(view){
+    const items = this.cacTab();
+    if (!API.token || document.getElementById('tabs').hidden || items.some(i => i.id === this.tab) || this.tabCha(this.tab) !== 'more') return;
+    const w = view.querySelector('.wrap');
+    if (w && !w.querySelector('.lui,[data-act="back"]'))
+      w.insertAdjacentHTML('afterbegin', this.tab === 'me' && this.meVe
+        ? '<button class="lui" data-act="tab" data-id="timesheet">‹ Bảng công cả quán</button>'
+        : '<button class="lui" data-act="tab" data-id="more">‹ Thêm</button>');
   },
 
   /* Năm tab là trần trên điện thoại — quá đó thì chữ vỡ dòng và bấm hay
      trượt. Những mục ít mở (bảng công, cài đặt) gom vào "Thêm". */
-  drawTabs(){
+  cacTab(){
     /* Hội viên và Quầy là hai thứ lễ tân bấm cả trăm lần một ngày — khách
        vào hỏi còn hạn không, khách mua chai nước — nên luôn nằm ở thanh
        dưới, với cả chủ lẫn nhân viên.
@@ -361,14 +483,23 @@ const App = {
          {id:'avail',    icon:'🗓', label:'Lịch trực'},
          {id:'me',       icon:'📋', label:'Công'}];
     items.push({id:'more', icon:'⋯', label:'Thêm'});
+    return items;
+  },
 
+  /* Màn cha của một màn con — để tab đúng sáng lên, và để nút Back biết về đâu. */
+  tabCha(tab){
     /* Màn con phải làm sáng tab cha của nó, không thì người dùng nhìn xuống
        thấy không tab nào sáng, tưởng app hỏng. Màn nào không có trong bảng
        này và không phải tab thì thuộc "Thêm". */
     const cha = {member:'members', memberEdit:'members', renew:'members', addon:'members',
                  memImport:'members', giaoca:'pos', gcDone:'pos', luongToi:'more',
                  attEdit: API.isManager() ? 'more' : 'me'};
-    const sang = items.some(i => i.id === this.tab) ? this.tab : (cha[this.tab] || 'more');
+    return cha[tab] || 'more';
+  },
+
+  drawTabs(){
+    const items = this.cacTab();
+    const sang = items.some(i => i.id === this.tab) ? this.tab : this.tabCha(this.tab);
 
     document.getElementById('tabs').innerHTML = items.map(i => {
       const on = i.id === sang;
@@ -377,11 +508,25 @@ const App = {
     }).join('');
   },
 
+  /* Điện thoại cứ mở app là phải đăng nhập lại: chỉ cách giữ đăng nhập. */
+  nhacDangNhap(view){
+    if (!(this.nhacGiu >= 4) || laMayTinh(navigator.userAgent) || navigator.standalone) return;
+    const w = view.querySelector('.wrap');
+    if (w) w.insertAdjacentHTML('afterbegin', Views.giuDangNhap(this.nhacGiu));
+  },
+
+  /* Hiện nốt phần đã gấp lại của danh sách nằm ngay trên nút. */
+  xemHet(el){
+    el.previousElementSibling.querySelectorAll('[hidden]').forEach(x => { x.hidden = false; });
+    el.remove();
+  },
+
   /* Sang màn khác thì về đầu trang. Không làm vậy thì bấm "Gia hạn" ở cuối
      một hồ sơ dài là mở ra màn mới mà đứng giữa chừng, không thấy tiêu đề. */
   go(tab){
     if (this.tatCam) this.tatCam();      /* rời màn chụp thẻ thì tắt camera */
     const doi = tab !== this.tab;
+    if (doi) this.themMoc();
     this.tab = tab;
     return this.render().then(() => { if (doi) window.scrollTo(0, 0); });
   },
@@ -389,12 +534,21 @@ const App = {
   /* ---------------- sự kiện ---------------- */
 
   onClick(e){
+    if (e.isTrusted) this._bam = true;          /* người thật chạm, không phải app tự bấm hộ */
     const el = e.target.closest('[data-act]');
     if (!el) return;
     const act = el.dataset.act;
+    /* Nút "thêm mới": bấm đúp là ra hai dòng trống giống nhau. */
+    if (['grpNew', 'packNew', 'deptNew', 'payAdd'].includes(act)){
+      if (Date.now() - (this._themLuc || 0) < 800) return;
+      this._themLuc = Date.now();
+    }
     if (this.gymClick(el, act)) return;
 
-    if (act === 'tab')    return this.go(el.dataset.id);
+    if (act === 'tab'){
+      if (this.tab !== 'attEdit') this.meVe = '';      /* sửa công xong lùi về thì vẫn nhớ đã vào từ đâu */
+      return this.go(el.dataset.id);
+    }
     if (act === 'reload') return this.render();
     if (act === 'kiosk')  return this.go('kiosk');
     if (act === 'punch')  return this.go('punch');
@@ -420,7 +574,8 @@ const App = {
       d.setDate(d.getDate() + Number(el.dataset.d));
       this.week = ngayVN(d);
       this.day  = null;
-      return this.render();
+      /* Ô rảnh vừa tick có thể còn chờ gửi — gửi xong mới sang tuần khác. */
+      return this.luuNhapAvail().then(() => this.render());
     }
     if (act === 'delEmp') return this.delEmp(el);
     if (act === 'editEmp'){
@@ -443,6 +598,8 @@ const App = {
     if (act === 'csvPay')      return this.downloadPayCsv();
     if (act && act.startsWith('st') && act.length > 2 && act[2] === act[2].toUpperCase() && this.soTayAct(act, el) !== false) return;
     if (act && act.startsWith('nl') && act.length > 2 && act[2] === act[2].toUpperCase() && this.nlAct && this.nlAct(act, el) !== false) return;
+    if (act && (act.startsWith('nham') || act === 'mienAi') && this.nhamAct(act, el) !== false) return;
+    if (act && act.startsWith('nhac') && this.nhacAct(act, el)) return;
     if (act && act.startsWith('bh') && act.length > 2 && act[2] === act[2].toUpperCase() && this.bhAct && this.bhAct(act, el) !== false) return;
     if (act === 'payAll'){ this.payAll = true; return this.render(); }
     if (act === 'paySumPublish') return this.paySumPublish(el);
@@ -463,20 +620,30 @@ const App = {
        người đó, y như mục "Công của tôi". */
     if (act === 'empSheet'){
       this.emp = Number(el.dataset.id);
+      if (this.tab === 'timesheet') this.meVe = 'timesheet';
       return this.go('me');
     }
     /* Từ "Hôm nay" nhảy thẳng vào màn sửa: phải nạp bảng công tháng đó
        trước, vì màn sửa dựng từ bảng ấy. Các lượt vẽ đã xếp hàng nên gọi
        liền hai cái là an toàn. */
     if (act === 'empDay'){
-      this.emp        = Number(el.dataset.emp);
+      const emp = Number(el.dataset.emp);
+      this.emp        = emp;
       this.data.month = el.dataset.date.slice(0, 7);
       this.editDay    = Number(el.dataset.date.slice(8));
+      this.data.sheet1 = null;           /* bảng cũ có thể là của người khác */
+      /* Từ Hôm nay bấm vào thì sửa xong về lại Hôm nay — còn ca khác chờ xem. */
+      this.suaVe = this.tab === 'today' ? 'today' : 'me';
+      this.themMoc();
       this.tab = 'me';
-      return this.render().then(() => this.go('attEdit'));
+      return this.render().then(() => {
+        const sh = this.data.sheet1;
+        if (this.tab === 'me' && sh && sh.employee.id === emp) return this.go('attEdit');
+      });
     }
     if (act === 'attDay'){
       this.editDay = Number(el.dataset.day);
+      this.suaVe = 'me';
       return this.go('attEdit');
     }
     if (act === 'payBp'){
@@ -493,6 +660,9 @@ const App = {
     }
     if (act === 'attSave') return this.attSave(el);
     if (act === 'attDel')  return this.attDel(el);
+    if (act === 'attOk')   return this.attOk(el);
+    if (act === 'xemHet')  return this.xemHet(el);
+    if (act === 'giuXong'){ this.nhacGiu = 0; const o = el.closest('.giudn'); if (o) o.remove(); return; }
     if (act === 'csvEmp') return this.downloadEmpCsv();
     if (act === 'assign' || act === 'unassign') return this.doAssign(el, act === 'unassign');
     if (act === 'auto')      return this.doAuto();
@@ -565,6 +735,7 @@ const App = {
       });
       API.save(r.token, r.user);
       this.donTrangThai();
+      this.nhacGiu = r.vao_lai || 0;
       this.tab = this.tabVao();
       await this.render();
     }catch(err){
@@ -700,6 +871,8 @@ const App = {
         if (!codeEl) return this.stopKiosk();
 
         codeEl.textContent = r.code.slice(0,3) + ' ' + r.code.slice(3);
+        const loi = document.getElementById('kioskLoi');
+        if (loi){ loi.textContent = 'Mã tự đổi 30 giây một lần'; loi.classList.remove('hong'); }
 
         let left = r.expires_in;
         barEl.style.transition = 'none';
@@ -714,7 +887,17 @@ const App = {
 
         this._next = setTimeout(() => { clearInterval(this._bar); tick(); }, r.expires_in * 1000);
       }catch(e){
-        toast(e.message, 'bad');
+        /* Rớt mạng một nhịp là màn này đứng luôn với mã cũ (đã hết hạn), không
+           ai chấm công được cho tới khi có người tải lại trang. Xoá mã cũ đi,
+           nói rõ đang hỏng gì, và tự thử lại tới khi được. */
+        const codeEl = document.getElementById('kioskCode');
+        if (!codeEl) return this.stopKiosk();
+        codeEl.textContent = '——————';
+        const barEl = document.getElementById('kioskBar'), loi = document.getElementById('kioskLoi');
+        if (barEl) barEl.style.width = '0%';
+        if (loi){ loi.textContent = (e.cham ? 'Mạng đang chậm' : e.mang ? 'Mất mạng' : e.message) + ' — app đang tự thử lại…'; loi.classList.add('hong'); }
+        clearTimeout(this._next);
+        this._next = setTimeout(tick, e.mang ? 3000 : 15000);
       }
     };
     tick();
@@ -767,7 +950,9 @@ const App = {
       if (hop) hop.classList.add('doi');
     }
 
-    this._availCho = true;
+    /* Nhớ kèm TUẦN của bản nháp: bấm › sang tuần sau ngay lúc này thì
+       this.week đã đổi, gửi theo nó là chép nhầm ca rảnh sang tuần khác. */
+    this._availCho = {week: this.data.avail.week, chosen: this.data.avail.chosen};
     clearTimeout(this._availTimer);
     this._availTimer = setTimeout(() => this.luuNhapAvail(),
                                   400);   /* gộp nhiều lần bấm liên tiếp thành một lần gửi */
@@ -804,7 +989,7 @@ const App = {
 
   async xoaTuan(el){
     if (this.busy) return;
-    if (!this.hoiLai(el, 'Xoá hết ca tuần này? Bấm lần nữa', el.textContent)) return;
+    if (!this.hoiLai(el, 'Xoá các ca chưa tới giờ? Bấm lần nữa', el.textContent)) return;
     this.busy = true;
     try{
       const r = await API.call('assign_clear', {week: this.week});
@@ -817,7 +1002,7 @@ const App = {
   async doAuto(lai){
     if (this.busy) return;
     /* Xoá cả ca quản lý tự tay xếp — nên phải bấm hai lần. */
-    if (lai && !this.hoiLai(lai, 'Xoá hết (cả ca xếp tay) rồi xếp lại? Bấm lần nữa', lai.textContent)) return;
+    if (lai && !this.hoiLai(lai, 'Xoá các ca chưa tới giờ (cả ca xếp tay) rồi xếp lại? Bấm lần nữa', lai.textContent)) return;
     this.busy = true;
     toast('Đang xếp…');
     try{
@@ -867,10 +1052,18 @@ const App = {
     const vao = box.querySelector('.cin').value;
     const ra  = box.querySelector('.cout').value;
     if (!vao) return toast('Chưa nhập giờ vào.', 'bad');
+    const oBp = box.querySelector('.cbp');
+    if (oBp && !Number(el.dataset.id) && !Number(oBp.value))
+      return toast('Chọn bộ phận cho ca này — để tính đúng hệ số.', 'warn');
+    /* Phòng gym không có ca đêm: ra sớm hơn vào, hoặc dài hơn 10 giờ, gần như
+       luôn là gõ nhầm (14:00 thành 04:00). Hỏi lại một nhịp rồi mới lưu. */
+    const t = gioCuaCa(vao, ra);
+    if (t && (!t.gio || t.dem || t.gio > 10)
+        && !this.hoiLai(el, !t.gio ? 'Ca này 0 giờ, không có lương — đúng không? Bấm lần nữa'
+          : `${t.dem ? 'Ra hôm SAU' : 'Ca dài'} — ${gio(t.gio)}, đúng không? Bấm lần nữa`, el.textContent)) return;
 
     this.busy = true; el.disabled = true;
     try{
-      const oBp = box.querySelector('.cbp');
       await API.call('attendance_save', {
         id: Number(el.dataset.id) || undefined,
         employee_id: this.emp,
@@ -879,7 +1072,7 @@ const App = {
         note: box.querySelector('.cnote').value
       });
       toast('Đã lưu giờ công', 'ok');
-      this.tab = 'me';
+      this.tab = this.suaVe || 'me';
       await this.render();
     }catch(e){
       toast(e.message, 'bad');
@@ -896,8 +1089,10 @@ const App = {
      Trả về true nghĩa là "đã xác nhận, làm đi". */
   hoiLai(el, hoi, chuCu){
     if (!el) return true;
-    if (el.dataset.sure === '1') return true;
-    el.dataset.sure = '1';
+    /* Bấm đúp thì cú thứ hai rơi trúng câu hỏi khi chưa ai kịp đọc — trong
+       nửa giây đầu coi như vẫn là một cú bấm. */
+    if (el.dataset.sure) return Date.now() - Number(el.dataset.sure) > 500;
+    el.dataset.sure = String(Date.now());
     el.textContent = hoi;
     el.classList.add('hoi');
     setTimeout(() => {
@@ -916,9 +1111,35 @@ const App = {
     try{
       await API.call('attendance_del', {id: Number(el.dataset.id)});
       toast('Đã xoá ca', 'ok');
-      this.tab = 'me';
+      this.tab = this.suaVe || 'me';
       await this.render();
     }catch(e){ toast(e.message, 'bad'); el.disabled = false; }
+  },
+
+  /* Quản lý xác nhận một ca bấm ra trễ là làm thật — thôi nhắc ca đó. */
+  async attOk(el){
+    el.disabled = true;
+    try{
+      await API.call('attendance_ok', {id: Number(el.dataset.id)});
+      toast('Đã giữ nguyên giờ của ca này', 'ok');
+      await this.render();
+    }catch(e){ el.disabled = false; toast(e.message, 'bad'); }
+  },
+
+  /* Màn sửa công: gõ giờ là thấy ngay ra bao nhiêu tiếng — gõ nhầm 4:00
+     thay vì 14:00 thì nhìn số giờ là biết. */
+  wireAttEdit(){
+    document.querySelectorAll('.card.ca').forEach(box => {
+      const o = box.querySelector('.cgio');
+      const ve = () => {
+        const t = gioCuaCa(box.querySelector('.cin').value, box.querySelector('.cout').value);
+        o.textContent = !t ? '' : !t.gio ? 'chưa có giờ về — điền giờ về thật vào ô Giờ ra'
+          : `= ${gio(t.gio)}${t.dem ? ' · giờ ra tính sang HÔM SAU' : ''}`;
+        o.classList.toggle('canh', !!t && (!t.gio || t.dem || t.gio > 10));
+      };
+      box.querySelectorAll('.cin,.cout').forEach(i => i.addEventListener('input', ve));
+      ve();
+    });
   },
 
   wireChips(){
@@ -1018,7 +1239,9 @@ const App = {
     el.disabled = true;
     try{
       const r = await API.call('employee_del', {id: nv.id});
-      toast(r.hard ? `Đã xoá ${nv.name}` : `Đã xoá ${nv.name} khỏi danh sách — lịch sử công / bán hàng vẫn giữ`, 'ok');
+      toast(r.hard ? `Đã xoá ${nv.name}`
+        : r.hours > 0 ? `Đã xoá ${nv.name}. Tháng này còn ${r.hours.toLocaleString('vi-VN', {maximumFractionDigits: 1})} giờ công — vẫn nằm trong Bảng lương để trả`
+        : `Đã xoá ${nv.name} khỏi danh sách — lịch sử công / bán hàng vẫn giữ`, 'ok');
       this.data.emps = null;
       this.editing = null;
       this.go('staff');
@@ -1035,8 +1258,8 @@ const App = {
 
   async levelSave(el){
     const levels = [...document.querySelectorAll('.lvbang tr[data-lv]')].map(tr => ({
-      m: doiSo(tr.querySelector('[data-k="m"]').value), tn: doiSo(tr.querySelector('[data-k="tn"]').value),
-      cc: doiSo(tr.querySelector('[data-k="cc"]').value)}));
+      m: doiSo(tr.querySelector('[data-k="m"]').value), tn: doiK(tr.querySelector('[data-k="tn"]').value),
+      cc: doiK(tr.querySelector('[data-k="cc"]').value)}));
     el.disabled = true;
     try{
       await API.call('luong_level_save', {levels, cc_buoi: Number(document.getElementById('ccBuoi').value),
@@ -1083,13 +1306,15 @@ const App = {
     if (!id && pin.length < 6) return toast('Người mới phải đặt mật khẩu từ 6 ký tự.', 'bad');
     if (pin && pin.length < 6) return toast('Mật khẩu phải từ 6 ký tự trở lên.', 'bad');
 
+    if (this.busy) return;                 /* bấm đúp "Thêm" là ra hai người */
+    this.busy = true;
     try{
-      await API.call('employee_save', {
+      const r = await API.call('employee_save', {
         id: id || undefined,
         name:  String(f.get('name')).trim(),
         phone: String(f.get('phone')).replace(/\D/g, ''),
         role:  f.get('role'),
-        rate:  Number(String(f.get('rate') || '0').replace(',', '.').replace(/[^\d.]/g,'')) || 0,
+        rate:  doiK(f.get('rate')),
         /* Thâm niên gõ theo đồng ("2.000", "2k", "2" = 2.000đ), lưu theo nghìn như hệ số. */
         seniority: doiTien(f.get('seniority')) / 1000,
         training: f.get('training') === '1' ? 1 : 0,
@@ -1102,12 +1327,14 @@ const App = {
       /* Đọc ngược lại mật khẩu vừa đặt. Ô này là type="text" nên quản lý
          nhìn thấy lúc gõ, nhưng gõ xong màn hình chuyển đi mất — mà đây
          đúng là cái họ cần đọc cho nhân viên nghe. */
-      toast(pin ? `Đã lưu. Mật khẩu của ${String(f.get('name')).trim()}: ${pin}`
-                : (id ? 'Đã lưu' : 'Đã thêm nhân viên'), 'ok');
+      const cu = giaCu(r.bang_cu);
+      toast((pin ? `Đã lưu. Mật khẩu của ${String(f.get('name')).trim()}: ${pin}${id ? ' — máy đang mở app của người này phải đăng nhập lại.' : ''}`
+                 : (id ? 'Đã lưu' : 'Đã thêm nhân viên')) + (cu ? ` ${cu}` : ''), cu ? 'warn' : 'ok');
       this.data.emps = null;
       this.editing = null;
       this.go('staff');
     }catch(e){ toast(e.message, 'bad'); }
+    finally{ this.busy = false; }
   },
 
   /* ---------------- xác nhận đăng ký ca ---------------- */
@@ -1118,14 +1345,15 @@ const App = {
      trước thì nó bị bản trên máy chủ ghi đè, và người dùng thấy cái mình
      vừa bấm tự bỏ tick. */
   async luuNhapAvail(){
-    if (!this._availCho) return;
-    this._availCho = false;
+    const cho = this._availCho;
+    if (!cho) return;
+    this._availCho = null;
     clearTimeout(this._availTimer);
     try{
-      await API.call('availability_save', {week: this.week, chosen: this.data.avail.chosen});
+      await API.call('availability_save', cho);
     }catch(e){
       toast(e.message, 'bad');
-      this.render();
+      if (this.tab === 'avail') this.render();
     }
   },
 
@@ -1138,9 +1366,9 @@ const App = {
       /* Gửi kèm cả danh sách đang tick, để lần bấm này vừa lưu vừa chốt —
          không phụ thuộc vào việc lần lưu nháp trước đó đã kịp chạy chưa. */
       clearTimeout(this._availTimer);
-      this._availCho = false;
+      this._availCho = null;
       const r = await API.call('availability_save', {
-        week: this.week, chosen: this.data.avail.chosen, submit: 1
+        week: this.data.avail.week, chosen: this.data.avail.chosen, submit: 1
       });
       toast(`Đã gửi ${r.count} buổi rảnh cho quản lý`, 'ok');
       await this.render();
@@ -1155,6 +1383,7 @@ const App = {
   /* ---------------- bảng lương ---------------- */
 
   async payAdd(source){
+    await this._luuO;                    /* ô vừa gõ lưu xong đã, rồi mới vẽ lại bảng */
     try{
       /* Dòng theo giờ phải nói rõ lấy giờ của bên nào — máy chủ tự đặt tên
          và lấy sẵn hệ số của bên đó, nên thêm xong là dùng được luôn. */
@@ -1179,6 +1408,7 @@ const App = {
     if (!this.hoiLai(document.querySelector('[data-act="payCopy"]'),
                      `Thay hết bảng tháng này bằng tháng ${truoc}?`,
                      'Chép từ tháng trước')) return;
+    await this._luuO;
     try{
       const r = await API.call('payroll_copy', {
         employee_id: this.emp, month: this.data.pay.month,
@@ -1191,7 +1421,20 @@ const App = {
 
   /* Vẽ bảng lương thành ảnh rồi mở bảng chia sẻ của máy — trên điện thoại
      là gửi thẳng sang Zalo được, trên máy tính thì tải file về. */
+  /* Gõ xong một ô rồi bấm thẳng "Lưu ảnh" / "Gửi": ô đó còn đang lưu, làm
+     ngay là ảnh ra số cũ. Chờ lưu xong đã; ô nào lúc nãy lưu hỏng (rớt mạng)
+     thì thử lại, vẫn hỏng mới dừng — và phải nói ra vì sao dừng. */
+  async choLuuO(){
+    await this._luuO;
+    const hong = [...(this._oHong || [])].filter(o => document.contains(o));
+    for (const o of hong) await this._xepLuu(o);
+    if (!hong.some(o => this._oHong.has(o))) return true;
+    toast('Còn ô chưa lưu được — xem lại mạng rồi bấm lần nữa.', 'bad');
+    return false;
+  },
+
   async sharePay(){
+    if (!await this.choLuuO()) return;
     try{
       const d  = this.data.pay;
       const cv = veBangLuong(d, this.tenQuan || '');
@@ -1206,6 +1449,7 @@ const App = {
   },
 
   async payPublish(el, all){
+    if (!await this.choLuuO()) return;
     const d = this.data.pay;
     if (all && !this.hoiLai(el, `Gửi bảng lương tháng ${Number(d.month.slice(5))} cho mọi người? Bấm lần nữa`, el.textContent)) return;
     try{
@@ -1237,6 +1481,7 @@ const App = {
 
   async payDel(el){
     if (!this.hoiLai(el, '✓?', '×')) return;
+    await this._luuO;
     try{
       await API.call('payroll_del', {id: Number(el.dataset.id)});
       await this.render();
@@ -1256,10 +1501,10 @@ const App = {
         /* Dòng theo giờ công: lấy số giờ ĐẦY ĐỦ giấu trong data-v, không lấy
            con số đang hiển thị — cái đó đã làm tròn để cho dễ đọc, nhân với
            hệ số thì lệch tiền so với máy chủ. */
-        const qty  = oGiaTri ? doiSo(oGiaTri.value)
+        const qty  = oGiaTri ? doiK(oGiaTri.value)
                              : Number(tr.querySelector('.tugio').dataset.v || 0);
         const oHs  = tr.querySelector('[data-f="rate"]');
-        const rate = oHs ? doiSo(oHs.value) : Number((tr.querySelector('.hsco') || {dataset: {}}).dataset.v || 0);
+        const rate = oHs ? doiK(oHs.value) : Number((tr.querySelector('.hsco') || {dataset: {}}).dataset.v || 0);
         const tien = Math.round(qty * rate * 10) / 10;
         tong += tien;
         const o = tr.querySelector('[data-tien]');
@@ -1272,13 +1517,37 @@ const App = {
     bang.querySelectorAll('.o').forEach(o => {
       o.addEventListener('input', tinhLai);
       o.addEventListener('keydown', e => { if (e.key === 'Enter') o.blur(); });
-      o.addEventListener('change', async () => {
+      o.addEventListener('change', () => xepLuu(o));
+    });
+
+    /* Lưu lần lượt từng ô. Gửi hai ô cùng lúc thì câu trả lời của ô trước
+       (chưa có số của ô sau) về muộn là đè tổng cũ lên bảng. */
+    const hong = this._oHong = new Set();
+    const xepLuu = this._xepLuu = o => this._luuO = Promise.resolve(this._luuO).then(() => luuO(o))
+      .then(ok => { hong[ok ? 'delete' : 'add'](o); return ok; });
+
+    const luuO = async o => {
         const tr = o.closest('tr');
         const f  = o.dataset.f;
+        const chu = f === 'label' || f === 'note';
         const data = {id: Number(tr.dataset.id)};
-        data[f] = (f === 'label' || f === 'note') ? o.value : doiSo(o.value);
+        data[f] = chu ? o.value : doiK(o.value);
+        const d = this.data.pay;
+        /* Gõ chữ vào ô số: đừng lặng lẽ lưu thành 0 đồng. */
+        if (!chu && o.value.trim() && !/\d/.test(o.value)){
+          const cu = d.rows.find(r => r.id === data.id);
+          o.value = soGo(cu ? cu[f] : 0); tinhLai();
+          toast('Ô này phải là số — đã giữ nguyên số cũ.', 'bad');
+          return true;
+        }
+        /* "1.250": người gõ đủ số thì là 1.250 đồng, người quen nghìn đồng thì
+           là 1 triệu 250. App hiểu theo cách đầu, nhưng phải nói ra. */
+        if (!chu && /^-?\d[.,]\d{3}$/.test(o.value.trim()))
+          toast(`Hiểu là ${tienLuong(data[f])}. Muốn ${o.value.trim().replace(',', '.')}.000đ thì gõ ${o.value.replace(/[^\d-]/g, '')}`, 'warn');
         try{
           await API.call('payroll_save', data);
+          /* Hiện lại đúng con số máy hiểu: gõ "300.000" thì ô thành 300. */
+          if (!chu && document.activeElement !== o) o.value = soGo(data[f]);
           /* Đọc lại tổng từ máy chủ: nó mới là nơi tính đúng số lẻ của giờ
              công, phần tính tại chỗ chỉ để nhìn cho mượt lúc gõ.
 
@@ -1286,17 +1555,20 @@ const App = {
              bảng đầu tiên, tổng dưới chân bảng hoá ra tổng của bên khác —
              và tệ hơn: this.data.pay thành dữ liệu bên khác, nên bấm "Gửi
              bảng này" ngay sau đó là gửi nhầm bảng lương cho nhân viên. */
-          this.data.pay = await API.call('payroll_get', {
-            employee_id: this.emp, month: this.data.pay.month,
-            department_id: this.data.pay.split ? this.data.pay.department_id : undefined
+          if (!document.contains(bang)) return true;            /* đã sang bảng khác: lưu xong là đủ */
+          const moiVe = await API.call('payroll_get', {
+            employee_id: d.employee.id, month: d.month,
+            department_id: d.split ? d.department_id : undefined
           });
+          if (this.data.pay !== d || !document.contains(bang)) return true;
+          this.data.pay = Object.assign(moiVe, {status: d.status});
           document.getElementById('tongLuong').textContent = tienLuong(this.data.pay.total);
           const tren = document.getElementById('tongTren'); if (tren) tren.textContent = tienLuong(this.data.pay.total);
           const moi = this.data.pay.rows.find(r => r.id === Number(tr.dataset.id));
           if (moi){ const o = tr.querySelector('[data-tien]'); o.textContent = tienLuong(moi.amount); o.classList.toggle('zero', !moi.amount); }
-        }catch(e){ toast(e.message, 'bad'); }
-      });
-    });
+          return true;
+        }catch(e){ toast(e.message, 'bad'); return false; }
+    };
   },
 
   async doiMatKhau(form){
@@ -1519,16 +1791,18 @@ const App = {
     document.querySelectorAll('.bprate').forEach(o => {
       o.addEventListener('keydown', e => { if (e.key === 'Enter') o.blur(); });
       o.addEventListener('change', async () => {
-        const n = doiSo(o.value);
+        const n = doiK(o.value);
         if (n < 0) return toast('Hệ số không âm được.', 'bad');
         try{
           /* department_id 0 = hệ số chung của người này; khác 0 = riêng cho
              bên đó. Xoá trắng ô của một bên là bỏ hệ số riêng, quay về dùng
              chung — chứ không phải "bên này trả 0 đồng". */
-          await API.call('rate_save', {
+          const r = await API.call('rate_save', {
             employee_id: this.emp, department_id: Number(o.dataset.bp) || 0, rate: n
           });
-          toast('Đã lưu hệ số', 'ok');
+          const cu = giaCu(r.bang_cu);
+          const xong = n ? `Đã lưu hệ số ${tienLuong(n)}/giờ` : 'Đã bỏ hệ số riêng';
+          toast(cu ? xong + '. ' + cu : xong, cu ? 'warn' : 'ok');
           await this.render();
         }catch(e){ toast(e.message, 'bad'); }
       });
@@ -1652,6 +1926,24 @@ const App = {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 };
+
+/* Số giờ của một ca từ hai ô giờ ("14:00", "21:30"). Ra sớm hơn vào = sang
+   hôm sau, ra đúng bằng vào = 0 giờ (ca máy tự đóng) — đúng cách máy chủ hiểu. */
+function gioCuaCa(vao, ra){
+  if (!vao || !ra) return null;
+  const p = s => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
+  let n = p(ra) - p(vao);
+  const dem = n < 0;
+  if (dem) n += 1440;
+  return {gio: n / 60, dem};
+}
+
+/* Đổi hệ số giờ mà bảng lương tháng này đã mở từ trước: bảng giữ hệ số cũ
+   (đổi ngầm thì lương đã thoả thuận tự nhảy), nên phải nói ra. */
+function giaCu(ds){
+  if (!ds || !ds.length) return '';
+  return `Bảng lương tháng này vẫn tính hệ số cũ (${ds.map(b => `${b.label}: ${soGo(b.rate) || 0}k`).join(', ')}) — muốn đổi cả tháng này thì sửa ô Hệ số trong Bảng lương.`;
+}
 
 /* ---------------- thông báo ngắn ---------------- */
 

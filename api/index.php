@@ -16,6 +16,7 @@ header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
 
 function out(array $data, int $code = 200) {
+  if (empty($data['ok']) && class_exists('ShKho', false)) ShKho::boDo();
   http_response_code($code);
   echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
   exit;
@@ -46,7 +47,7 @@ register_shutdown_function(function () {
     ignore_user_abort(true);
     if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
     elseif (function_exists('litespeed_finish_request')) litespeed_finish_request();
-    shSaoLuu();
+    if (shSaoLuu() !== null) shDonDep();
   } catch (Throwable $e) { /* sao lưu hỏng không được làm hỏng lệnh chính */ }
 });
 
@@ -117,7 +118,13 @@ case 'login': {
   $token = shNewSession((int)$emp['id']);
   shAudit((int)$emp['id'], 'login');
 
-  out(['ok' => true, 'token' => $token, 'user' => [
+  /* Cùng một máy mà tuần này phải vào lại nhiều lần: trình duyệt của máy đó
+     không giữ đăng nhập (tab riêng tư, mở trong Zalo…). Bấm "Thoát" thì phiên
+     cũ đã xoá nên không tính vào đây. App dựa vào số này để chỉ cách sửa. */
+  $st = db()->prepare('SELECT COUNT(*) FROM sessions WHERE employee_id = ? AND user_agent = ? AND created_at > ?');
+  $st->execute([(int)$emp['id'], substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200), time() - 7 * 86400]);
+
+  out(['ok' => true, 'token' => $token, 'vao_lai' => (int)$st->fetchColumn(), 'user' => [
     'id' => (int)$emp['id'], 'name' => $emp['name'], 'role' => $emp['role'],
   ]]);
 }
@@ -203,6 +210,8 @@ case 'change_password': {
   $cu  = shPass((string)inp('old_password', ''));
   $moi = shPass((string)inp('new_password', ''));
 
+  $left = shLockLeft((string)$u['phone']);
+  if ($left > 0) out(['ok' => false, 'error' => 'Sai nhiều lần quá. Thử lại sau ' . ceil($left / 60) . ' phút.'], 429);
   if (!shVerifyPin($cu, $u['pin_hash'])) {
     shNoteLoginFail((string)$u['phone']);
     out(['ok' => false, 'error' => 'Mật khẩu hiện tại không đúng.'], 401);
@@ -425,6 +434,9 @@ case 'clock_out': {
      thể quên bấm ra hôm qua rồi hôm nay mới bấm. Để quản lý nhìn và quyết. */
   $hours = ($now - (int)$att['clock_in_at']) / 3600;
   if ($hours > SH_MAX_SHIFT_HOURS) shAddFlag((int)$att['id'], 'TOO_LONG');
+  /* Ra sau giờ hết ca hơn 1 tiếng: có khi ở lại thật, có khi về từ trưa mà
+     chiều quay lại mới nhớ bấm. Vẫn tính công, nhưng để quản lý liếc qua. */
+  elseif (($het = shGioHetCa((int)$att['clock_in_at'])) && $now - $het > 3600) shAddFlag((int)$att['id'], 'OUT_LATE');
 
   shAudit((int)$u['id'], 'clock_out', sprintf('%.2f giờ', $hours));
   out(['ok' => true, 'at' => $now, 'time' => date('H:i', $now),
@@ -522,6 +534,8 @@ case 'forgot_approve': {
   $vao = (int)$a['clock_in_at']; $ra = (int)$a['out_claim']; $now = time();
   if ($ra <= $vao || $ra - $vao > SH_MAX_SHIFT_HOURS * 3600)
     out(['ok' => false, 'error' => 'Giờ về được báo không hợp lý — bấm "sửa" để điền tay.'], 400);
+  if ($t = shCaTrungGio((int)$a['employee_id'], $vao, $ra, $id))
+    out(['ok' => false, 'error' => 'Giờ này đè lên ca ' . shChuCa($t) . ' của chính người đó — tính là trả hai lần. Bấm "sửa" để xem lại.'], 409);
   db()->prepare('INSERT INTO attendance_edits (attendance_id, requested_by, field, old_value, new_value, reason,
                                                status, decided_by, decided_at, created_at)
                  VALUES (?,?,?,?,?,?,?,?,?,?)')
@@ -531,6 +545,7 @@ case 'forgot_approve': {
   shAddFlag($id, 'EDITED');
   shDelFlag($id, 'NO_CLOCK_OUT');
   shDelFlag($id, 'TOO_LONG');
+  shDelFlag($id, 'OUT_LATE');
   shAudit((int)$u['id'], 'forgot_approve', "#$id nv{$a['employee_id']} " . date('d/m H:i', $vao) . '→' . date('H:i', $ra));
   out(['ok' => true]);
 }
@@ -552,7 +567,7 @@ case 'client_error': {
    đỡ phải hỏi "tháng này em bao nhiêu công". */
 case 'my_timesheet': {
   $u     = shRequireUser();
-  $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', ''))
+  $month = preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string)inp('month', ''))
          ? (string)inp('month') : date('Y-m');
 
   $st = db()->prepare('SELECT id, work_date, clock_in_at, clock_out_at, flags, note
@@ -617,22 +632,26 @@ case 'today': {
      tối qua trôi mất, tới lúc làm lương mới lòi ra. */
   $st = db()->prepare("SELECT a.id, a.employee_id, e.name, a.work_date, a.clock_in_at, a.clock_out_at, a.flags, a.out_claim
                          FROM attendance a JOIN employees e ON e.id = a.employee_id
-                        WHERE a.work_date >= ? AND a.work_date < ?
-                          AND (a.flags LIKE '%TOO_LONG%' OR a.flags LIKE '%NO_CLOCK_OUT%')
+                        WHERE a.work_date >= ?
+                          AND ((a.work_date < ? AND (a.flags LIKE '%TOO_LONG%' OR a.flags LIKE '%NO_CLOCK_OUT%'))
+                               OR (a.work_date <= ? AND a.flags LIKE '%OUT_LATE%'))
                         ORDER BY a.clock_in_at DESC LIMIT 20");
-  $st->execute([shAddDays($date, -62), $date]);
+  $st->execute([shAddDays($date, -62), $date, $date]);
   $xem = [];
   foreach ($st->fetchAll() as $r)
     $xem[] = ['id' => (int)$r['id'], 'employee_id' => (int)$r['employee_id'], 'employee' => $r['name'],
               'date' => $r['work_date'], 'in' => date('H:i', (int)$r['clock_in_at']),
+              'out' => $r['clock_out_at'] !== null ? date('H:i', (int)$r['clock_out_at']) : null,
               'hours' => round(max(0, (int)$r['clock_out_at'] - (int)$r['clock_in_at']) / 3600, 1),
-              'kind' => strpos((string)$r['flags'], 'TOO_LONG') !== false ? 'long' : 'auto',
+              'kind' => shLoaiCo((string)$r['flags']),
               /* Nhân viên đã tự báo giờ về → quản lý duyệt một chạm. */
               'claim' => $r['out_claim'] !== null ? date('H:i', (int)$r['out_claim']) : null,
               'claim_hours' => $r['out_claim'] !== null ? round(((int)$r['out_claim'] - (int)$r['clock_in_at']) / 3600, 2) : null];
   out(['ok' => true, 'date' => $date, 'rows' => $rows, 'review' => $xem, 'loi_moi' => shLoiMoi((int)$u['id']),
        'sotay_hoi' => (int)db()->query("SELECT COUNT(*) FROM handbook_asks WHERE status = 'pending'")->fetchColumn(),
-       'bh_sap_het' => shBaoHanhSapHet()]);
+       'bh_sap_het' => shBaoHanhSapHet(),
+       'ngoai_luong' => ['sp' => (int)db()->query('SELECT COUNT(*) FROM side_products WHERE active = 1')->fetchColumn(),
+                         'n'  => (function ($d) { $st = db()->prepare('SELECT COUNT(*) FROM side_jobs WHERE work_date = ?'); $st->execute([$d]); return (int)$st->fetchColumn(); })($date)]]);
 }
 
 /* Bảng công cả quán trong tháng, gom theo người — số để trả lương.
@@ -642,10 +661,13 @@ case 'today': {
    cảnh báo không bao giờ tắt là một cảnh báo không ai còn nhìn. */
 case 'timesheet': {
   shRequireManager();
-  $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', ''))
+  $month = preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string)inp('month', ''))
          ? (string)inp('month') : date('Y-m');
 
-  $st = db()->prepare("SELECT e.id, e.name,
+  /* Người đã nghỉ (tắt / đã xoá khỏi danh sách) mà tháng này còn ca thì VẪN
+     hiện: xoá tài khoản giữa tháng không có nghĩa là hết nợ lương. Trước đây
+     họ biến khỏi bảng công lẫn bảng lương ngay lúc bấm xoá. */
+  $st = db()->prepare("SELECT e.id, e.name, e.active,
                               COUNT(a.id) AS shifts,
                               COALESCE(SUM(a.clock_out_at - a.clock_in_at), 0) AS secs,
                               SUM(CASE WHEN replace(replace(a.flags, 'EDITED', ''), ',', '') <> ''
@@ -655,9 +677,10 @@ case 'timesheet': {
                            ON a.employee_id = e.id
                           AND a.work_date LIKE ?
                           AND a.clock_out_at IS NOT NULL
-                        WHERE e.active = 1 AND e.role <> 'counter'
+                        WHERE e.role <> 'counter'
                         GROUP BY e.id
-                        ORDER BY e.name");
+                       HAVING e.active = 1 OR COUNT(a.id) > 0
+                        ORDER BY e.active DESC, e.name");
   $st->execute([$month . '-%']);
 
   /* Bộ phận CHÍNH của mỗi người = bộ phận xếp đầu trong danh sách bộ phận
@@ -689,6 +712,7 @@ case 'timesheet': {
       'hours'       => round((int)$r['secs'] / 3600, 2),
       'flagged'     => (int)$r['flagged'],
       'department'  => $bp ? $bp['name'] : null,
+      'nghi'        => (int)$r['active'] ? 0 : 1,
     ];
     $rows[] = $dong;
 
@@ -889,6 +913,7 @@ case 'availability_status': {
                     LEFT JOIN availability_submits s
                            ON s.employee_id = e.id AND s.week_start = ?
                         WHERE e.active = 1 AND e.role <> 'counter'
+                          AND (e.role <> 'owner' OR s.submitted_at IS NOT NULL)
                         ORDER BY e.name");
   $st->execute([$week, shAddDays($week, 6), $week]);
 
@@ -971,15 +996,14 @@ case 'assign_auto': {
   if (shWeekLocked($week))
     out(['ok' => false, 'error' => 'Tuần này đã chốt rồi.'], 409);
 
+  if ($het < shToday())
+    out(['ok' => false, 'error' => 'Tuần này đã qua rồi — chọn tuần này hoặc tuần sau.'], 409);
+
   db()->beginTransaction();
-  /* "Xoá & xếp lại": bỏ hết ca của tuần rồi xếp từ đầu. Tuần đang chốt đã
-     bị chặn ở trên; tuần đã "mở lại để sửa" thì xoá được như nút ✕. */
-  $xoa = 0;
-  if (inp('reset', 0)) {
-    $d = db()->prepare("DELETE FROM assignments WHERE work_date BETWEEN ? AND ?");
-    $d->execute([$week, $het]);
-    $xoa = $d->rowCount();
-  }
+  /* "Xoá & xếp lại": bỏ ca của tuần rồi xếp từ đầu — CHỈ những ca chưa bắt
+     đầu. Ca đã qua là lịch sử: xoá đi rồi xếp người khác vào thì người đó
+     thành "vắng ca", mất chuyên cần vì một buổi không ai bảo họ đi. */
+  $xoa = inp('reset', 0) ? shXoaCaChuaToi($week, $het) : 0;
 
   /* Dựng lại bức tranh hiện tại bằng chính hàm mà lệnh schedule dùng, để
      hai bên không bao giờ hiểu khác nhau về "ô này còn thiếu mấy người". */
@@ -1012,7 +1036,10 @@ case 'assign_auto': {
   };
   $o = [];      /* khoá ô → slot */
   $nv = [];     /* id → true: những người có thể xếp */
-  $thieu = array_filter($luoi['slots'], function ($s) { return $s['min_staff'] > $s['filled']; });
+  $moCa = shCaChuaToi();
+  $thieu = array_filter($luoi['slots'], function ($s) use ($moCa) {
+    return $s['min_staff'] > $s['filled'] && $moCa($s['date'], $s['shift_id']);
+  });
   /* Ô ít người rảnh nối trước: đường tăng ưu tiên lấp chỗ khó trước. */
   usort($thieu, function ($a, $b) { return count($a['available']) <=> count($b['available']); });
   foreach ($thieu as $s) {
@@ -1100,16 +1127,20 @@ case 'assign_auto': {
   out(['ok' => true, 'added' => $them, 'removed' => $xoa, 'short' => $khongDu, 'under' => $chuaDu]);
 }
 
-/* Xoá hết ca của một tuần đang mở (chưa chốt). */
+/* Xoá các ca CHƯA TỚI của một tuần đang mở (chưa chốt). */
 case 'assign_clear': {
   $u    = shRequireManager();
   $week = shWeekStart((string)inp('week', ''));
   if (shWeekLocked($week))
     out(['ok' => false, 'error' => 'Tuần này đã chốt rồi.'], 409);
-  $d = db()->prepare("DELETE FROM assignments WHERE work_date BETWEEN ? AND ?");
-  $d->execute([$week, shAddDays($week, 6)]);
-  shAudit((int)$u['id'], 'assign_clear', $week . ' · ' . $d->rowCount());
-  out(['ok' => true, 'removed' => $d->rowCount()]);
+  $het = shAddDays($week, 6);
+  if ($het < shToday())
+    out(['ok' => false, 'error' => 'Tuần này đã qua rồi — lịch cũ giữ lại để đối chiếu công.'], 409);
+  db()->beginTransaction();
+  $xoa = shXoaCaChuaToi($week, $het);
+  db()->commit();
+  shAudit((int)$u['id'], 'assign_clear', $week . ' · ' . $xoa);
+  out(['ok' => true, 'removed' => $xoa]);
 }
 
 /* Giới hạn số buổi mỗi người mỗi tuần. */
@@ -1181,7 +1212,7 @@ case 'employee_timesheet': {
   if ($eid !== (int)$u['id'] && !in_array($u['role'], ['manager','owner'], true))
     shFail('Chỉ quản lý mới xem được bảng công của người khác.', 403);
 
-  $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', ''))
+  $month = preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string)inp('month', ''))
          ? (string)inp('month') : date('Y-m');
 
   $st = db()->prepare('SELECT id, name, rate FROM employees WHERE id = ?');
@@ -1319,6 +1350,9 @@ case 'employee_timesheet': {
                      }, $bangBp),
     'can_edit'    => $laQuanLy,
     'total_pay'   => ($laQuanLy && $duTien) ? round($tienTong, 1) : null,
+    /* Việc ngoài luồng: nhân viên thấy ngay hôm nào đạt mốc gì, cộng bao
+       nhiêu — khỏi chờ tới bảng lương cuối tháng mới biết. */
+    'side'        => shNgoaiLuongThang($eid, $month),
   ]);
 }
 
@@ -1371,14 +1405,6 @@ case 'attendance_save': {
   if ($tIn === false || ($ra !== '' && $tOut === false))
     out(['ok' => false, 'error' => 'Không đọc được giờ đã nhập.'], 400);
 
-  /* Ca đêm: ra 02:00 của hôm sau, không phải 02:00 cùng ngày. Không tự
-     đoán chỗ này thì giờ ra hoá ra sớm hơn giờ vào và ca thành âm. */
-  if ($tOut !== null && $tOut < $tIn) $tOut += 86400;
-  if ($tOut !== null && $tOut - $tIn > 24 * 3600)
-    out(['ok' => false, 'error' => 'Một ca không thể dài quá 24 tiếng. Xem lại giờ vào/giờ ra.'], 400);
-  if ($tIn > time() + 3600)
-    out(['ok' => false, 'error' => 'Giờ vào nằm ở tương lai.'], 400);
-
   if ($id > 0) {
     $st = db()->prepare('SELECT * FROM attendance WHERE id = ?');
     $st->execute([$id]);
@@ -1387,7 +1413,49 @@ case 'attendance_save': {
     $eid = (int)$cu['employee_id'];
   } else {
     if (!$eid) out(['ok' => false, 'error' => 'Chưa chọn nhân viên.'], 400);
+    $st = db()->prepare("SELECT 1 FROM employees WHERE id = ? AND role <> 'counter'");
+    $st->execute([$eid]);
+    if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Không có nhân viên này.'], 404);
     $cu = null;
+  }
+
+  /* Ô giờ chỉ có giờ:phút. Người ta không đổi giờ (chỉ thêm ghi chú, chọn bộ
+     phận) thì giữ nguyên giây đã chấm, đừng cắt đi rồi ghi là "đã sửa giờ". */
+  if ($cu && date('Y-m-d H:i', (int)$cu['clock_in_at']) === date('Y-m-d H:i', $tIn)) $tIn = (int)$cu['clock_in_at'];
+  if ($cu && $tOut !== null && $cu['clock_out_at'] !== null && (int)$cu['clock_out_at'] >= (int)$tIn
+      && date('H:i', (int)$cu['clock_out_at']) === date('H:i', $tOut)
+      && (int)$cu['clock_out_at'] - (int)$tIn < 86400) $tOut = (int)$cu['clock_out_at'];
+
+  /* Ca đêm: ra 02:00 của hôm sau, không phải 02:00 cùng ngày. Nhưng gõ nhầm
+     giờ ra (vào 14:00, ra 09:00) cũng rơi vào đây và thành 19 tiếng công —
+     nên chặn ở đúng mức "ca quá dài" mà app vẫn dùng. */
+  $quaDem = false;
+  if ($tOut !== null && $tOut < $tIn) { $tOut += 86400; $quaDem = true; }
+  if ($tOut !== null && $tOut - $tIn > SH_MAX_SHIFT_HOURS * 3600)
+    out(['ok' => false, 'error' => $quaDem
+      ? "Giờ ra $ra sớm hơn giờ vào $vao — tính sang hôm sau thì ca dài " . round(($tOut - $tIn) / 3600, 1) . ' tiếng. Xem lại giờ ra.'
+      : 'Một ca không quá ' . SH_MAX_SHIFT_HOURS . ' tiếng. Làm hai ca thì nhập thành hai ca riêng.'], 400);
+  if ($tIn > time() + 300)
+    out(['ok' => false, 'error' => 'Giờ vào nằm ở tương lai.'], 400);
+  if ($tOut !== null && $tOut > time() + 300)
+    out(['ok' => false, 'error' => 'Giờ ra nằm ở tương lai — chưa ra ca thì để trống giờ ra.'], 400);
+
+  /* Bộ phận. Người làm một bên mà để "chưa ghi" thì máy tự điền như lúc họ
+     tự bấm vào ca — để trống là giờ đó không khớp dòng lương nào, làm mà
+     không được trả. Làm nhiều bên thì phải chọn: mỗi bên một hệ số. */
+  if ($bp > 0) {
+    $st = db()->prepare('SELECT 1 FROM departments WHERE id = ?');
+    $st->execute([$bp]);
+    if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Bộ phận này không còn nữa.'], 400);
+  } elseif (!$cu || $coBp || $cu['department_id'] === null) {
+    $bp = shBpDuyNhat($eid);
+    $coBp = $coBp || $bp > 0;
+    if ($bp <= 0 && !$cu) {
+      $st = db()->prepare('SELECT COUNT(*) FROM employee_departments WHERE employee_id = ?');
+      $st->execute([$eid]);
+      if ((int)$st->fetchColumn() > 1)
+        out(['ok' => false, 'error' => 'Người này làm nhiều bộ phận — chọn ca này thuộc bên nào để tính đúng hệ số.'], 400);
+    }
   }
 
   /* Một người chỉ được có một ca đang mở. Cơ sở dữ liệu tự chặn bằng chỉ
@@ -1400,6 +1468,9 @@ case 'attendance_save': {
       out(['ok' => false,
            'error' => 'Người này đang có một ca chưa chấm ra. Điền giờ ra cho ca đó trước.'], 409);
   }
+  if ($t = shCaTrungGio($eid, $tIn, $tOut, $id))
+    out(['ok' => false, 'error' => 'Trùng giờ với ca ' . shChuCa($t) . ' của chính người này — lưu là trả công hai lần. '
+      . ($cu ? 'Sửa lại giờ, hoặc xoá ca thừa.' : 'Muốn sửa ca đã có thì bấm vào ca đó, đừng thêm ca mới.')], 409);
 
   if ($cu) {
     /* Ghi vết trước khi ghi đè, và ghi cả hai cột nếu cả hai cùng đổi. */
@@ -1417,6 +1488,8 @@ case 'attendance_save': {
     };
     $ghi('clock_in_at',  $cu['clock_in_at'],  $tIn);
     $ghi('clock_out_at', $cu['clock_out_at'], $tOut);
+    $doiGio = (int)$cu['clock_in_at'] !== $tIn || ($cu['clock_out_at'] === null) !== ($tOut === null)
+           || (int)$cu['clock_out_at'] !== (int)$tOut;
 
     db()->prepare('UPDATE attendance SET clock_in_at = ?, clock_out_at = ?,
                           work_date = ?, note = ? WHERE id = ?')
@@ -1424,7 +1497,9 @@ case 'attendance_save': {
     if ($coBp)
       db()->prepare('UPDATE attendance SET department_id = ? WHERE id = ?')
           ->execute([$bp > 0 ? $bp : null, $id]);
-    shAddFlag($id, 'EDITED');
+    if ($doiGio) shAddFlag($id, 'EDITED');
+    /* Quản lý đã mở ra xem và lưu — ca ra trễ coi như đã duyệt. */
+    if ($tOut !== null) shDelFlag($id, 'OUT_LATE');
 
     /* Đã điền giờ ra tử tế thì không còn là "quên chấm ra" nữa. Cờ TOO_LONG
        cũng vậy — nếu ca sau khi sửa đã về mức bình thường. */
@@ -1449,6 +1524,25 @@ case 'attendance_save': {
   }
 
   out(['ok' => true, 'id' => $id]);
+}
+
+/* Quản lý xem ca ra trễ hẳn so với giờ hết ca và thấy giờ đó ĐÚNG:
+   gỡ cờ, không đổi giờ. Trước đây muốn hết nhắc phải mở ra lưu lại. */
+case 'attendance_ok': {
+  $u  = shRequireManager();
+  $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT * FROM attendance WHERE id = ?');
+  $st->execute([$id]);
+  $a = $st->fetch();
+  if (!$a) out(['ok' => false, 'error' => 'Không tìm thấy ca này.'], 404);
+  if ($a['clock_out_at'] === null || (int)$a['clock_out_at'] <= (int)$a['clock_in_at'])
+    out(['ok' => false, 'error' => 'Ca này chưa có giờ ra — bấm "Sửa tay" để điền.'], 400);
+  /* Ca dài quá mức thì không cho gật bừa một chạm — cả ngày công khống. */
+  if (strpos((string)$a['flags'], 'TOO_LONG') !== false)
+    out(['ok' => false, 'error' => 'Ca này dài quá ' . SH_MAX_SHIFT_HOURS . ' tiếng — bấm "Sửa tay" để điền giờ ra đúng.'], 400);
+  shDelFlag($id, 'OUT_LATE');
+  shAudit((int)$u['id'], 'attendance_ok', "#$id nv{$a['employee_id']} " . shChuCa($a));
+  out(['ok' => true]);
 }
 
 /* Xoá hẳn một ca chấm nhầm. Bản ghi đi mất, nên phải để lại vết ở audit_log
@@ -1479,6 +1573,15 @@ case 'rate_save': {
   if (!$eid) out(['ok' => false, 'error' => 'Thiếu nhân viên.'], 400);
   if ($rate < 0 || $rate > 100000) out(['ok' => false, 'error' => 'Hệ số không hợp lệ.'], 400);
 
+  /* Người chỉ làm một bên thì chỉ có MỘT hệ số. Ghi thành hệ số riêng của bên
+     đó là nó âm thầm thắng con số ở màn Nhân viên: sửa ở đó bao nhiêu lần
+     lương vẫn không đổi. */
+  if ($bp > 0 && shBpDuyNhat($eid) === $bp) {
+    db()->prepare('DELETE FROM employee_rates WHERE employee_id = ? AND department_id = ?')->execute([$eid, $bp]);
+    if ($rate > 0) $bp = 0;
+    else out(['ok' => true, 'bang_cu' => []]);
+  }
+
   if ($bp > 0) {
     /* Hệ số riêng cho một bộ phận. Đặt về 0 thì xoá dòng riêng đi, tức là
        quay lại lấy hệ số chung — chứ không phải "bên này trả 0 đồng". */
@@ -1496,7 +1599,7 @@ case 'rate_save': {
     db()->prepare('UPDATE employees SET rate = ? WHERE id = ?')->execute([$rate, $eid]);
     shAudit((int)$u['id'], 'rate_save', "nv$eid = $rate");
   }
-  out(['ok' => true]);
+  out(['ok' => true, 'bang_cu' => shDongGiaCu($eid)]);
 }
 
 /* ===== sổ tay hỏi – đáp ===== */
@@ -1573,7 +1676,10 @@ case 'handbook_save': {
         ->execute([$ten, $than, $cid, $pos, $hien, $doi ? $now : (int)$cu['updated_at'], $id]);
     $so = (int)$cu['no'];
   } else {
-    $so = (int)db()->query('SELECT COALESCE(MAX(no), 0) + 1 FROM handbook')->fetchColumn();
+    /* Câu hỏi cũ trỏ tới điều theo số này — xoá điều rồi dùng lại số thì câu
+       trả lời cũ trỏ nhầm sang điều mới. */
+    $so = 1 + (int)db()->query('SELECT MAX(COALESCE((SELECT MAX(no) FROM handbook), 0),
+                                           COALESCE((SELECT MAX(answer_no) FROM handbook_asks), 0))')->fetchColumn();
     db()->prepare('INSERT INTO handbook (no, title, body, grp, cat_id, pos, active, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
         ->execute([$so, $ten, $than, '', $cid, $cuoi(), $hien, (int)$u['id'], $now, $now]);
     $id = (int)db()->lastInsertId();
@@ -1957,11 +2063,14 @@ case 'side_product_save': {
 case 'payroll_get': {
   shRequireManager();
   $eid   = (int)inp('employee_id', 0);
-  $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', ''))
+  $month = preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string)inp('month', ''))
          ? (string)inp('month') : date('Y-m');
   if (!$eid) out(['ok' => false, 'error' => 'Chưa chọn nhân viên.'], 400);
   $d = shBangLuong($eid, $month, inp('department_id') !== null ? (int)inp('department_id') : null);
   $d['published'] = shLuongDaGui($eid, $month);
+  $st = db()->prepare('SELECT active FROM employees WHERE id = ?');
+  $st->execute([$eid]);
+  $d['nghi'] = (int)$st->fetchColumn() ? 0 : 1;      // đã nghỉ: không đăng nhập được, gửi ảnh qua Zalo
   out($d);
 }
 
@@ -1970,12 +2079,13 @@ case 'payroll_get': {
    đúng hàm của bảng từng người nên hai nơi không bao giờ lệch số. */
 case 'payroll_summary': {
   shRequireManager();
-  $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', '')) ? (string)inp('month') : date('Y-m');
+  $month = preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string)inp('month', '')) ? (string)inp('month') : date('Y-m');
   $st = db()->prepare("SELECT id, name, role, active, training, start_date, train_end, level_hold FROM employees
-                        WHERE deleted = 0 AND role <> 'counter'
-                          AND (active = 1 OR id IN (SELECT employee_id FROM payroll_items WHERE month = ?))
+                        WHERE role <> 'counter'
+                          AND (active = 1 OR id IN (SELECT employee_id FROM payroll_items WHERE month = ?)
+                               OR id IN (SELECT employee_id FROM attendance WHERE work_date LIKE ? AND clock_out_at > clock_in_at))
                         ORDER BY active DESC, name");
-  $st->execute([$month]);
+  $st->execute([$month, $month . '-%']);
   $gui = [];
   $g = db()->prepare('SELECT employee_id, sig, total, published_at, seen_at FROM payroll_published WHERE month = ?');
   $g->execute([$month]);
@@ -2002,8 +2112,9 @@ case 'payroll_summary': {
     if (isset($gui[$id]))
       $r['sent'] = ['at' => (int)$gui[$id]['published_at'], 'seen' => (int)$gui[$id]['seen_at'] > 0,
                     'changed' => shLuongDau($du) !== $gui[$id]['sig']];
-    /* Chủ / quản lý không đứng ca, bảng trắng trơn thì khỏi hiện cho rối. */
-    if ($e['role'] !== 'staff' && abs($r['total']) < 0.05 && $r['hours'] <= 0 && !$r['sent']) continue;
+    /* Chủ / quản lý không đứng ca, người đã nghỉ: bảng trắng trơn thì khỏi
+       hiện cho rối. */
+    if (($e['role'] !== 'staff' || !(int)$e['active']) && abs($r['total']) < 0.05 && $r['hours'] <= 0 && !$r['sent']) continue;
     foreach ($tong as $k => $_) $tong[$k] += $r[$k];
     foreach (['gio', 'tn', 'cc', 'khac', 'total'] as $k) $r[$k] = round($r[$k], 1);
     $rows[] = $r;
@@ -2021,7 +2132,7 @@ case 'payroll_summary': {
 case 'payroll_copy': {
   $u     = shRequireManager();
   $eid   = (int)inp('employee_id', 0);
-  $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', ''))
+  $month = preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string)inp('month', ''))
          ? (string)inp('month') : date('Y-m');
   if (!$eid) out(['ok' => false, 'error' => 'Chưa chọn nhân viên.'], 400);
   $st = db()->prepare('SELECT 1 FROM employees WHERE id = ?');
@@ -2048,6 +2159,29 @@ case 'payroll_copy': {
   $nguon = $st->fetchAll();
   if (!$nguon) out(['ok' => false, 'error' => 'Tháng ' . $truoc . ' chưa có bảng lương nào để chép.'], 404);
 
+  /* Tháng trước còn dòng thâm niên gõ tay mà nay đã theo hợp đồng (hoặc ngược
+     lại): chép y nguyên là mất chuyên cần, thâm niên tính theo mức cũ. */
+  $st = db()->prepare('SELECT seniority, training, start_date FROM employees WHERE id = ?');
+  $st->execute([$eid]);
+  $nv = $st->fetch();
+  $hdMoi = $nv['start_date'] !== '' || (int)$nv['training'];
+  $nguon = shBoDongTrung($nguon, (bool)$hdMoi);
+  $coTn = $coCc = false; $sortMax = 0;
+  foreach ($nguon as $k => $r) {
+    if ($hdMoi && shLaThamNienTay($r)) { $nguon[$k]['source'] = 'tn'; $nguon[$k]['rate'] = 0; }
+    if (!$hdMoi && $r['source'] === 'tn') { $nguon[$k]['source'] = 'hours'; $nguon[$k]['rate'] = (float)$nv['seniority']; }
+    if (!$hdMoi && $r['source'] === 'cc') { unset($nguon[$k]); continue; }
+    if ($nguon[$k]['source'] === 'tn') $coTn = true;
+    if ($nguon[$k]['source'] === 'cc') $coCc = true;
+    $sortMax = max($sortMax, (int)$r['sort']);
+  }
+  if ($hdMoi && ($bp === null || $bp === 0)) {
+    $dongMoi = ['department_id' => 0, 'rate' => 0, 'note' => ''];
+    if (!$coTn) $nguon[] = ['label' => 'Thâm niên', 'source' => 'tn', 'sort' => ++$sortMax] + $dongMoi;
+    if (!$coCc) $nguon[] = ['label' => 'Chuyên cần', 'source' => 'cc', 'sort' => ++$sortMax] + $dongMoi;
+  }
+
+  db()->beginTransaction();
   if ($bp === null) {
     db()->prepare('DELETE FROM payroll_items WHERE employee_id = ? AND month = ?')
         ->execute([$eid, $month]);
@@ -2067,6 +2201,7 @@ case 'payroll_copy': {
                    (float)$r['rate'], (string)$r['note'], (int)$r['sort'], $now]);
   }
 
+  db()->commit();
   shAudit((int)$u['id'], 'payroll_copy', "nv$eid $truoc → $month");
   out(['ok' => true, 'count' => count($nguon), 'from' => $truoc]);
 }
@@ -2075,7 +2210,7 @@ case 'payroll_copy': {
 case 'payroll_add': {
   $u     = shRequireManager();
   $eid   = (int)inp('employee_id', 0);
-  $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', ''))
+  $month = preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string)inp('month', ''))
          ? (string)inp('month') : date('Y-m');
   if (!$eid) out(['ok' => false, 'error' => 'Chưa chọn nhân viên.'], 400);
   $st = db()->prepare('SELECT 1 FROM employees WHERE id = ?');
@@ -2157,8 +2292,17 @@ case 'payroll_save': {
 case 'payroll_del': {
   $u  = shRequireManager();
   $id = (int)inp('id', 0);
+  $st = db()->prepare('SELECT * FROM payroll_items WHERE id = ?');
+  $st->execute([$id]);
+  $r = $st->fetch();
   db()->prepare('DELETE FROM payroll_items WHERE id = ?')->execute([$id]);
-  shAudit((int)$u['id'], 'payroll_del', "#$id");
+  /* Dòng tự tính có thể còn dòng trùng đang bị ẩn (shBoDongTrung) — xoá một
+     dòng thì dòng kia hiện ra, bấm xoá mà như không xoá. */
+  if ($r && in_array($r['source'], ['tn', 'cc', 'nl'], true))
+    db()->prepare("DELETE FROM payroll_items WHERE employee_id = ? AND month = ?
+                    AND (source = ? OR (? = 'tn' AND source = 'hours' AND label = 'Thâm niên' AND department_id = 0 AND note = ''))")
+        ->execute([(int)$r['employee_id'], $r['month'], $r['source'], $r['source']]);
+  shAudit((int)$u['id'], 'payroll_del', "#$id" . ($r ? ' ' . $r['label'] . ' ' . $r['month'] : ''));
   out(['ok' => true]);
 }
 
@@ -2220,7 +2364,7 @@ case 'employees': {
    người còn làm có bảng lương tháng đó khác 0. */
 case 'payroll_publish': {
   $u     = shRequireManager();
-  $month = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', '')) ? (string)inp('month') : '';
+  $month = preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string)inp('month', '')) ? (string)inp('month') : '';
   if ($month === '') out(['ok' => false, 'error' => 'Thiếu tháng.'], 400);
   if (inp('all')) {
     $st = db()->prepare("SELECT DISTINCT e.id FROM employees e JOIN payroll_items p ON p.employee_id = e.id
@@ -2263,7 +2407,14 @@ case 'payroll_status': {
   $st->execute([(string)inp('month', '')]);
   $kq = [];
   foreach ($st->fetchAll() as $r) $kq[(int)$r['employee_id']] = (int)$r['seen_at'] > 0 ? 'seen' : 'sent';
-  out(['ok' => true, 'status' => (object)$kq]);
+  /* Người đã nghỉ mà tháng này còn giờ công — vẫn phải trả nên vẫn có tên. */
+  $st = db()->prepare("SELECT id, name FROM employees
+                        WHERE active = 0 AND role <> 'counter'
+                          AND id IN (SELECT employee_id FROM attendance WHERE work_date LIKE ? AND clock_out_at > clock_in_at)
+                        ORDER BY name");
+  $st->execute([(string)inp('month', '') . '-%']);
+  $nghi = array_map(function ($r) { return ['id' => (int)$r['id'], 'name' => $r['name']]; }, $st->fetchAll());
+  out(['ok' => true, 'status' => (object)$kq, 'nghi' => $nghi]);
 }
 
 /* "Lương của tôi": chỉ đọc bảng chủ đã gửi, và chỉ của chính mình. */
@@ -2346,7 +2497,7 @@ case 'employee_save': {
      thành nhân viên và mất hết quyền. */
   $cu = null;
   if ($id > 0) {
-    $st = db()->prepare('SELECT id, role, active FROM employees WHERE id = ?');
+    $st = db()->prepare('SELECT id, role, active, rate FROM employees WHERE id = ? AND deleted = 0');
     $st->execute([$id]);
     $cu = $st->fetch();
     if (!$cu) out(['ok' => false, 'error' => 'Không còn nhân viên này.'], 404);
@@ -2383,6 +2534,14 @@ case 'employee_save': {
          không thì quyền cũ còn sống tới khi phiên hết hạn. */
       if ($role !== $cu['role'] || !$active)
         db()->prepare('DELETE FROM sessions WHERE employee_id = ?')->execute([$id]);
+      /* Đặt lại mật khẩu thường là vì mất điện thoại hoặc lộ mật khẩu — để
+         máy cũ vẫn vào được thì đặt lại cũng bằng thừa. Máy quầy thì không
+         đá: chỉ có một máy, văng ra là cả quầy đứng chờ. */
+      elseif ($pin !== '' && $role !== 'counter')
+        db()->prepare('DELETE FROM sessions WHERE employee_id = ? AND token_hash <> ?')->execute([$id, $u['token_hash']]);
+      /* Vừa tắt "Còn đang làm": bỏ lịch từ mai, như lúc xoá. Không bỏ thì tên
+         vẫn chiếm chỗ trên lịch, máy tưởng ca đó đã đủ người. */
+      if (!$active && (int)$cu['active']) shBoLichTuongLai($id);
       if (inp('rate') !== null)
         db()->prepare('UPDATE employees SET rate = ? WHERE id = ?')
             ->execute([max(0.0, (float)inp('rate')), $id]);
@@ -2416,7 +2575,8 @@ case 'employee_save': {
   /* Trả lại số đã CHUẨN HOÁ, không phải số quản lý gõ. Giao diện đọc ngược
      cho họ xem, để lúc nhân viên báo "vào không được" thì đối chiếu được
      ngay chứ không phải đoán. */
-  out(['ok' => true, 'id' => $id, 'phone' => $phone]);
+  out(['ok' => true, 'id' => $id, 'phone' => $phone,
+       'bang_cu' => $cu && inp('rate') !== null && abs((float)$cu['rate'] - max(0.0, (float)inp('rate'))) > 0.0001 ? shDongGiaCu($id) : []]);
 }
 
 /* Thiết bị đang đăng nhập của một tài khoản. Tài khoản chủ / quản lý thì
@@ -2482,7 +2642,7 @@ case 'employee_del': {
   /* Có dữ liệu ở bảng nào thì không xoá hẳn. */
   $coDuLieu = false;
   foreach (['attendance', 'assignments', 'payroll_items', 'payroll_published', 'memberships', 'sales', 'expenses',
-            'stock_moves', 'shift_closes', 'shift_checks', 'debt_payments'] as $b) {
+            'stock_moves', 'shift_closes', 'shift_checks', 'debt_payments', 'void_requests'] as $b) {
     $st = db()->prepare("SELECT 1 FROM $b WHERE employee_id = ? LIMIT 1");
     $st->execute([$id]);
     if ($st->fetchColumn()) { $coDuLieu = true; break; }
@@ -2505,13 +2665,12 @@ case 'employee_del': {
   if (!$xoaHan) {
     db()->prepare('UPDATE employees SET deleted = 1, active = 0, phone = NULL WHERE id = ?')->execute([$id]);
     db()->prepare('DELETE FROM sessions WHERE employee_id = ?')->execute([$id]);
-    /* Lịch đăng ký / xếp ca từ hôm nay trở đi thì bỏ — người đã xoá không
-       còn đứng trong lịch. Ca đã qua giữ nguyên cho bảng công. */
-    db()->prepare('DELETE FROM availability WHERE employee_id = ? AND work_date >= ?')->execute([$id, shToday()]);
-    db()->prepare('DELETE FROM assignments WHERE employee_id = ? AND work_date > ?')->execute([$id, shToday()]);
+    shBoLichTuongLai($id);
   }
   shAudit((int)$u['id'], 'employee_del', "#$id {$e['name']}" . ($xoaHan ? '' : ' (ẩn, còn lịch sử)'));
-  out(['ok' => true, 'hard' => $xoaHan]);
+  /* Giờ công chưa trả của tháng này — báo ngay lúc xoá để khỏi quên. */
+  $gio = $xoaHan ? 0 : array_sum(shGioTheoBoPhan($id, date('Y-m'))) / 3600;
+  out(['ok' => true, 'hard' => $xoaHan, 'hours' => round($gio, 2)]);
 }
 
 /* ===== sao lưu (chỉ CHỦ — trong đó có mọi thứ, kể cả số điện thoại khách) ===== */
@@ -2687,6 +2846,19 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
   $gioDu  = array_sum($secsBp) / 3600;
   $gio    = round($gioDu, 2);
 
+  /* Người làm MỘT bên mà có ca chưa ghi bộ phận (thêm tay, dữ liệu cũ) thì
+     ca đó đương nhiên là của bên ấy. Để riêng thì dòng "Lương cứng · Gym"
+     không tính tới nó: làm mà không được trả, cũng không ai được báo. */
+  $motBen = shBpDuyNhat($eid);
+  if ($motBen > 0 && ($secsBp[0] ?? 0) > 0) {
+    $st = db()->prepare("SELECT 1 FROM payroll_items WHERE employee_id = ? AND month = ? AND source = 'hours' AND department_id = -1");
+    $st->execute([$eid, $month]);
+    if (!$st->fetchColumn()) {
+      $secsBp[$motBen] = ($secsBp[$motBen] ?? 0) + $secsBp[0];
+      unset($secsBp[0]);
+    }
+  }
+
   $tenBp = [];
   foreach (db()->query('SELECT id, name FROM departments ORDER BY sort, name')->fetchAll() as $d)
     $tenBp[(int)$d['id']] = $d['name'];
@@ -2789,8 +2961,11 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
   $st = db()->prepare('SELECT * FROM payroll_items
                         WHERE employee_id = ? AND month = ?
                         ORDER BY sort, id');
-  $st->execute([$eid, $month]);
-  $tatCa = $st->fetchAll();
+  $doc = function () use ($st, $eid, $month, $hdMoi) {
+    $st->execute([$eid, $month]);
+    return shBoDongTrung($st->fetchAll(), $hdMoi);
+  };
+  $tatCa = $doc();
 
   /* ---- tách bảng lương theo bộ phận ----
 
@@ -2808,12 +2983,10 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
   $stNl = db()->prepare('SELECT 1 FROM side_jobs WHERE employee_id = ? AND work_date LIKE ? LIMIT 1');
   $stNl->execute([$eid, $month . '-%']);
   $coNl = (bool)$stNl->fetchColumn();
-  $themNl = function () use (&$tatCa, $st, $eid, $month) {
+  $themNl = function () use (&$tatCa, $doc, $eid, $month) {
     foreach ($tatCa as $r) if ($r['source'] === 'nl') return;
-    db()->prepare("INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
-                   VALUES (?,?,'Việc ngoài luồng','nl',0,0,0,97,?)")->execute([$eid, $month, time()]);
-    $st->execute([$eid, $month]);
-    $tatCa = $st->fetchAll();
+    shThemDongLuong($eid, $month, 'Việc ngoài luồng', 'nl', 0, 0, 0, 97);
+    $tatCa = $doc();
   };
 
   $tenTab = function ($id) use ($tenBp) {
@@ -2825,17 +2998,12 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
   /* Người làm hai bên: tháng mới mở lần đầu mà có thâm niên thì dựng sẵn
      dòng thâm niên ở "Khoản chung" (tính trên tổng giờ cả tháng). */
   if ($tach && !$tatCa && $hdMoi) {
-    db()->prepare("INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
-                   VALUES (?,?,'Thâm niên','tn',0,0,0,98,?), (?,?,'Chuyên cần','cc',0,-1,0,99,?)")
-        ->execute([$eid, $month, time(), $eid, $month, time()]);
-    $st->execute([$eid, $month]);
-    $tatCa = $st->fetchAll();
+    shThemDongLuong($eid, $month, 'Thâm niên', 'tn', 0, 0, 0, 98);
+    shThemDongLuong($eid, $month, 'Chuyên cần', 'cc', 0, -1, 0, 99);
+    $tatCa = $doc();
   } elseif ($tach && !$tatCa && (float)$emp['seniority'] > 0) {
-    db()->prepare("INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
-                   VALUES (?,?,'Thâm niên','hours',0,0,?,99,?)")
-        ->execute([$eid, $month, (float)$emp['seniority'], time()]);
-    $st->execute([$eid, $month]);
-    $tatCa = $st->fetchAll();
+    shThemDongLuong($eid, $month, 'Thâm niên', 'hours', 0, 0, (float)$emp['seniority'], 99);
+    $tatCa = $doc();
   }
 
   /* Bảng còn trắng của người làm MỘT bên thì để phần dựng sẵn ở dưới chạy
@@ -2886,20 +3054,31 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
     $items = [];
     foreach ($tatCa as $r) if ((int)$r['department_id'] === $bpXem) $items[] = $r;
   } else {
+    /* Bảng đã tách theo bên mà có giờ của một bên chưa dòng nào tính (đổi bộ
+       phận giữa tháng, sau khi bảng đã dựng) → thêm dòng cho bên đó. Có dòng
+       tính trên tổng giờ rồi thì thôi. */
+    $coBen = [];
+    foreach ($tatCa as $r) if ($r['source'] === 'hours' && !shLaThamNienTay($r)) $coBen[(int)$r['department_id']] = true;
+    if ($coBen && !isset($coBen[0])) {
+      $them = false;
+      foreach ($secsBp as $bp => $v) {
+        $ma = (int)$bp === 0 ? -1 : (int)$bp;
+        if ($v <= 0 || isset($coBen[$ma])) continue;
+        shThemDongLuong($eid, $month, 'Lương cứng · ' . ($ma === -1 ? 'chưa ghi bộ phận' : ($tenBp[$ma] ?? 'bộ phận đã xoá')),
+                        'hours', $ma, 0, shRate($eid, max(0, $ma)), 2);
+        $them = true;
+      }
+      if ($them) $tatCa = $doc();
+    }
     $items = $tatCa;
   }
 
   /* Bảng đang mở còn trắng thì dựng sẵn dòng lương cứng của bên đó, để khỏi
      nhìn bảng trống rồi tự đoán phải gõ gì. */
   if ($tach && !$items && $bpXem !== 0) {
-    db()->prepare('INSERT INTO payroll_items
-        (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
-        VALUES (?,?,?,?,?,0,?,1,?)')
-      ->execute([$eid, $month,
-                 'Lương cứng · ' . mb_strtolower($tenTab($bpXem)),
-                 'hours', $bpXem, shRate($eid, max(0, $bpXem)), time()]);
-    $st->execute([$eid, $month]);
-    $tatCa = $st->fetchAll();
+    shThemDongLuong($eid, $month, 'Lương cứng · ' . mb_strtolower($tenTab($bpXem)), 'hours',
+                    $bpXem, 0, shRate($eid, max(0, $bpXem)), 1);
+    $tatCa = $doc();
     $items = [];
     foreach ($tatCa as $r) if ((int)$r['department_id'] === $bpXem) $items[] = $r;
     foreach ($tabs as &$tb) if ($tb['id'] === $bpXem) $tb['empty'] = false;
@@ -2909,10 +3088,6 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
   /* Lần đầu mở tháng của người này thì dựng sẵn hai dòng quen thuộc, để
      không phải nhìn một bảng trắng rồi tự đoán phải gõ gì. */
   if (!$tach && !$items) {
-    $ins = db()->prepare('INSERT INTO payroll_items
-        (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
-        VALUES (?,?,?,?,?,0,?,?,?)');
-    $now = time();
     $t   = 1;
 
     /* Mỗi bên có giờ là một dòng lương cứng riêng, với hệ số riêng của bên
@@ -2932,24 +3107,22 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
         $ma  = $bp === 0 ? -1 : $bp;      // 0 trong bảng công = chưa ghi bộ phận
         $ten = $bp === 0 ? 'Lương cứng · chưa ghi bộ phận'
              : 'Lương cứng · ' . (isset($tenBp[$bp]) ? $tenBp[$bp] : 'bộ phận đã xoá');
-        $ins->execute([$eid, $month, $ten, 'hours', $ma, shRate($eid, $bp), $t++, $now]);
+        shThemDongLuong($eid, $month, $ten, 'hours', $ma, 0, shRate($eid, $bp), $t++);
       }
     } else {
-      $ins->execute([$eid, $month, 'Lương cứng', 'hours', 0, (float)$emp['rate'], $t++, $now]);
+      shThemDongLuong($eid, $month, 'Lương cứng', 'hours', 0, 0, (float)$emp['rate'], $t++);
     }
     /* Thâm niên tính trên tổng giờ, không thuộc bên nào — hệ số lấy mức thâm
        niên đặt ở màn Nhân viên. */
     if ($hdMoi) {
-      $ins->execute([$eid, $month, 'Thâm niên', 'tn', 0, 0, $t++, $now]);
-      db()->prepare("INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
-                     VALUES (?,?,'Chuyên cần','cc',0,-1,0,?,?)")->execute([$eid, $month, $t++, $now]);
+      shThemDongLuong($eid, $month, 'Thâm niên', 'tn', 0, 0, 0, $t++);
+      shThemDongLuong($eid, $month, 'Chuyên cần', 'cc', 0, -1, 0, $t++);
     } else {
-      $ins->execute([$eid, $month, 'Thâm niên', 'hours', 0, (float)$emp['seniority'], $t++, $now]);
+      shThemDongLuong($eid, $month, 'Thâm niên', 'hours', 0, 0, (float)$emp['seniority'], $t++);
     }
-    if ($coNl) $ins->execute([$eid, $month, 'Việc ngoài luồng', 'nl', 0, 0, $t++, $now]);
+    if ($coNl) shThemDongLuong($eid, $month, 'Việc ngoài luồng', 'nl', 0, 0, 0, $t++);
 
-    $st->execute([$eid, $month]);
-    $items = $st->fetchAll();
+    $items = $doc();
   }
 
   $rows = []; $tong = 0.0;
@@ -3046,6 +3219,7 @@ function shBangLuong(int $eid, string $month, $bpMuon = null): array {
     'total'    => round($tong, 1),
     'hd'       => shThongTinHd($emp, $month),
     'ca_loi'   => shCaCanXem($eid, $month),
+    'dang_ca'  => shVaoCaLuc($eid, $month),
     'can_copy' => ((int)$st->fetchColumn()) > 0,
     'prev_month' => $truoc,
   ];
@@ -3077,15 +3251,6 @@ function shNgayHopLe(string $d): bool {
 
 /* Cộng tháng kiểu bảo hành: 11/12/2026 + 12 tháng = 11/12/2027. Ngày không
    có trong tháng đích (31/01 + 1 tháng) thì lấy ngày cuối tháng đó. */
-function shCongThang(string $d, int $n): string {
-  [$y, $m, $dd] = array_map('intval', explode('-', $d));
-  $m += $n;
-  $y += intdiv($m - 1, 12);
-  $m = ($m - 1) % 12 + 1;
-  $dd = min($dd, (int)date('t', mktime(0, 0, 0, $m, 1, $y)));
-  return sprintf('%04d-%02d-%02d', $y, $m, $dd);
-}
-
 /* Ảnh hoá đơn / phiếu bảo hành là bằng chứng: chủ xoá được mọi ảnh; quản
    lý chỉ xoá ảnh chính mình vừa thêm trong 24 giờ (chọn nhầm ảnh thì sửa). */
 function shXoaAnhSuaDuoc(array $u, array $p): bool {
@@ -3216,6 +3381,46 @@ function shDoiThuTu(string $bang, array $ids, int $id, int $dir): void {
   $pdo->commit();
 }
 
+/* Ca (ngày, mã ca) đã bắt đầu chưa — xếp / xoá lịch chỉ đụng ca CHƯA tới. */
+function shCaChuaToi(): callable {
+  $gio = []; $now = time();
+  foreach (db()->query('SELECT id, start_time FROM shifts')->fetchAll() as $c) $gio[(int)$c['id']] = $c['start_time'];
+  return function (string $ngay, int $ca) use ($gio, $now) { return strtotime($ngay . ' ' . ($gio[$ca] ?? '00:00')) > $now; };
+}
+function shXoaCaChuaToi(string $tu, string $den): int {
+  $moCa = shCaChuaToi(); $n = 0;
+  $st = db()->prepare('SELECT id, work_date, shift_id FROM assignments WHERE work_date BETWEEN ? AND ?');
+  $st->execute([max($tu, shToday()), $den]);
+  $xoa = db()->prepare('DELETE FROM assignments WHERE id = ?');
+  foreach ($st->fetchAll() as $r)
+    if ($moCa($r['work_date'], (int)$r['shift_id'])) { $xoa->execute([(int)$r['id']]); $n++; }
+  return $n;
+}
+
+/* Người nghỉ làm (xoá hoặc tắt): bỏ đăng ký rảnh từ hôm nay, bỏ ca đã xếp từ
+   ngày mai. Ca đã qua giữ nguyên cho bảng công. */
+function shBoLichTuongLai(int $eid): void {
+  db()->prepare('DELETE FROM availability WHERE employee_id = ? AND work_date >= ?')->execute([$eid, shToday()]);
+  db()->prepare('DELETE FROM assignments WHERE employee_id = ? AND work_date > ?')->execute([$eid, shToday()]);
+}
+
+/* Dòng lương cứng của tháng này (chưa gửi) còn tính theo hệ số KHÁC hệ số vừa
+   đặt. Bảng lương giữ hệ số riêng từng tháng nên không tự đổi theo — chỉ báo
+   để quản lý quyết, đổi hộ là đổi tiền của cả những ngày đã làm. */
+function shDongGiaCu(int $eid): array {
+  $st = db()->prepare("SELECT p.* FROM payroll_items p
+                        WHERE p.employee_id = ? AND p.month = ? AND p.source = 'hours'
+                          AND NOT EXISTS (SELECT 1 FROM payroll_published x WHERE x.employee_id = p.employee_id AND x.month = p.month)");
+  $st->execute([$eid, date('Y-m')]);
+  $ra = [];
+  foreach ($st->fetchAll() as $r) {
+    if (shLaThamNienTay($r) || mb_stripos($r['label'], 'lương cứng') !== 0) continue;
+    $moi = shRate($eid, max(0, (int)$r['department_id']));
+    if (abs($moi - (float)$r['rate']) > 0.0001) $ra[] = ['label' => $r['label'], 'rate' => (float)$r['rate'], 'moi' => $moi];
+  }
+  return $ra;
+}
+
 /* Ca của chính mình còn treo vì quên chấm ra (40 ngày gần đây) — để nhắc
    ngay trên màn chấm công và cho tự báo giờ về. */
 function shCaQuenCuaToi(int $eid): array {
@@ -3242,7 +3447,7 @@ function shThongTinHd(array $emp, string $month): ?array {
          'buoi_dao_tao' => shBuoiDaoTao($emp), 'level' => shLevelNgay($emp, $cuoi),
          'hold' => (int)$emp['level_hold'], 'next' => shNgayLenLevel($emp, $cuoi), 'thuong_dt' => ''];
   if ($emp['train_end'] !== '' && $emp['start_date'] !== '') {
-    $du3 = date('Y-m-d', strtotime($emp['start_date'] . ' +3 months'));
+    $du3 = shCongThang($emp['start_date'], 3);
     if (substr($du3, 0, 7) === $month) $kq['thuong_dt'] = $du3;
   }
   return $kq;
@@ -3312,8 +3517,19 @@ function shLuuHopDong(int $id, int $nguoiSua): void {
      dòng thâm niên gõ tay như trước, không để lại hai dòng tự tính bằng 0. */
   if ($sd === '' && !$dt && (string)$cu['start_date'] !== '') {
     $thang = date('Y-m');
-    db()->prepare("UPDATE payroll_items SET source = 'hours', rate = ? WHERE employee_id = ? AND month >= ? AND source = 'tn'")
-        ->execute([(float)($nv['seniority'] ?? 0), $id, $thang]);
+    $st = db()->prepare('SELECT * FROM payroll_items WHERE employee_id = ? AND month >= ? ORDER BY month, sort, id');
+    $st->execute([$id, $thang]);
+    $theoThang = [];
+    foreach ($st->fetchAll() as $r) $theoThang[$r['month']][] = $r;
+    /* Mỗi tháng đổi đúng MỘT dòng — đang có sẵn dòng gõ tay thì dùng lại nó,
+       đổi hết các dòng trùng là trả thâm niên hai lần. */
+    $doi = db()->prepare("UPDATE payroll_items SET source = 'hours', qty = 0, rate = ? WHERE id = ?");
+    foreach ($theoThang as $ds) {
+      $chon = null;
+      foreach ($ds as $r) if (shLaThamNienTay($r)) { $chon = $r; break; }
+      if (!$chon) foreach (shBoDongTrung($ds, true) as $r) if ($r['source'] === 'tn') { $chon = $r; break; }
+      if ($chon) $doi->execute([(float)($nv['seniority'] ?? 0), (int)$chon['id']]);
+    }
     db()->prepare("DELETE FROM payroll_items WHERE employee_id = ? AND month >= ? AND source = 'cc'")->execute([$id, $thang]);
   }
   if ($dt !== (int)$cu['training'] || $sd !== (string)$cu['start_date'] || $giu !== (int)$cu['level_hold'])
@@ -3327,6 +3543,12 @@ function shDatThamNien(int $eid, float $muc): void {
   $pdo = db();
   $pdo->prepare('UPDATE employees SET seniority = ? WHERE id = ?')->execute([$muc, $eid]);
   $thang = date('Y-m');
+  /* Người theo hợp đồng (có ngày chính thức / đang đào tạo) thì thâm niên tự
+     tính theo Level — chỉ cất số vào hồ sơ. Thêm dòng gõ tay vào nữa là trả
+     thâm niên hai lần (từng dính thật: mỗi lần bấm Lưu đẻ thêm một dòng). */
+  $st = $pdo->prepare("SELECT 1 FROM employees WHERE id = ? AND (start_date <> '' OR training = 1)");
+  $st->execute([$eid]);
+  if ($st->fetchColumn()) return;
   $pdo->prepare("UPDATE payroll_items SET rate = ? WHERE employee_id = ? AND month >= ?
                   AND label = 'Thâm niên' AND source = 'hours'")->execute([$muc, $eid, $thang]);
   if ($muc <= 0) return;

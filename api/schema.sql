@@ -724,3 +724,52 @@ CREATE TABLE IF NOT EXISTS side_jobs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_side_jobs ON side_jobs(employee_id, work_date, product_id);
 CREATE INDEX IF NOT EXISTS idx_side_jobs_date ON side_jobs(work_date);
+
+/* Quầy báo nhầm. Máy quầy không tự xoá được khoản đã thu; trước đây bấm nhầm
+   thì lễ tân ghi một khoản "Chi" giả cho két khớp — sổ chi sai theo. Giờ bấm
+   "Báo nhầm": dòng đó được nhấc nguyên vẹn ra đây (data = JSON), két tính lại
+   ngay, quản lý xem ở màn Hôm nay rồi đồng ý hoặc trả về chỗ cũ. */
+CREATE TABLE IF NOT EXISTS void_requests (
+  id          INTEGER PRIMARY KEY,
+  kind        TEXT    NOT NULL,                     -- sale | member | debtpay
+  ref_id      INTEGER NOT NULL,                     -- id cũ của dòng
+  data        TEXT    NOT NULL,
+  what        TEXT    NOT NULL DEFAULT '',
+  amount      INTEGER NOT NULL DEFAULT 0,
+  method      TEXT    NOT NULL DEFAULT 'cash',
+  member_id   INTEGER,
+  reason      TEXT    NOT NULL DEFAULT '',
+  holder      TEXT    NOT NULL DEFAULT '',          -- ai đang giữ ca lúc báo
+  employee_id INTEGER,                              -- tài khoản bấm
+  close_id    INTEGER,                              -- ca nào; NULL = ca đang mở
+  sold_at     INTEGER NOT NULL,
+  created_at  INTEGER NOT NULL,
+  status      TEXT    NOT NULL DEFAULT 'pending',   -- pending | ok (đồng ý huỷ) | back (trả về) | undo (quầy tự lấy lại)
+  decided_by  INTEGER,
+  decided_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_void_close  ON void_requests(close_id);
+CREATE INDEX IF NOT EXISTS idx_void_status ON void_requests(status);
+
+/* Mã lượt bấm của các lệnh thu tiền / nhập kho. Mạng rớt đúng lúc máy chủ vừa
+   lưu xong thì màn hình báo lỗi, người ta bấm lại: cùng mã → trả lại kết quả
+   lần trước, không thu lần nữa. Giữ 3 ngày rồi tự dọn. */
+CREATE TABLE IF NOT EXISTS request_ids (
+  rid        TEXT    PRIMARY KEY,
+  sig        TEXT    NOT NULL,
+  result     TEXT    NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_request_ids_at ON request_ids(created_at);
+
+/* Nhắc gia hạn: ai đã nhắc khách nào, cho lần hết hạn nào. Khách gia hạn thì
+   end_date đổi, lần sau sắp hết lại vào danh sách từ đầu. */
+CREATE TABLE IF NOT EXISTS renew_notes (
+  id          INTEGER PRIMARY KEY,
+  member_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  end_date    TEXT    NOT NULL,
+  employee_id INTEGER,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_renew_member ON renew_notes(member_id, end_date);
+CREATE INDEX IF NOT EXISTS idx_renew_at     ON renew_notes(created_at);

@@ -166,7 +166,7 @@ Object.assign(App, {
   bhCho: [],
 
   async renderBaoHanh(view){
-    if (!API.isManager()){ this.tab = 'more'; return this.render(); }
+    if (!API.isManager()){ this.tab = 'more'; return this._render(); }
     if (this.tab === 'baoHanh'){
       this.data.bh = await API.call('repair_list');
       if (!this.data.bh.rows.some(r => r.until && r.until >= this.data.bh.today) && this.bhLoc === 'con' && !this.bhLocChon) this.bhLoc = 'tat';

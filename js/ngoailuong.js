@@ -4,7 +4,7 @@
    bảng lương tháng (dòng "Việc ngoài luồng"). Nạp sau gym.js (dùng dong). */
 
 const nlSo = n => (Math.round((n || 0) * 10) / 10).toLocaleString('vi-VN');
-const nlMoc = (p, t) => `${t.n} ${p.unit}${p.per && p.sub_unit ? ` (${(t.n * p.per).toLocaleString('vi-VN')} ${p.sub_unit})` : ''}`;
+const nlMoc = (p, t) => `${t.n} ${esc(p.unit)}${p.per && p.sub_unit ? ` (${(t.n * p.per).toLocaleString('vi-VN')} ${esc(p.sub_unit)})` : ''}`;
 
 Object.assign(Views, {
 
@@ -115,7 +115,7 @@ Object.assign(App, {
   nl: {ngay: null, nv: 0, sp: 0, moc: 0, lam: ''},
 
   async renderNgoaiLuong(view){
-    if (!API.isManager()){ this.tab = 'more'; return this.render(); }
+    if (!API.isManager()){ this.tab = 'more'; return this._render(); }
     const c = this.nl;
     const d = await API.call('side_list', c.ngay ? {date: c.ngay} : {});
     this.data.nl = d; c.ngay = d.date;
@@ -151,6 +151,7 @@ Object.assign(App, {
         c.ngay = moi; c.nv = 0; c.moc = 0; c.lam = '';
         return this.render();
       }
+      case 'nlHomNay': Object.assign(c, {ngay: null, nv: 0, moc: 0, lam: ''}); return this.go('ngoaiLuong');
       case 'nlNv':  c.nv = id; return this.render();
       case 'nlSp':  if (c.sp !== id){ c.sp = id; c.moc = 0; c.lam = ''; } return this.render();
       case 'nlMoc': c.moc = id; return this.render();
@@ -183,7 +184,7 @@ Object.assign(App, {
         const cu = (d.products || []).find(p => p.id === id);
         const q = s => k.querySelector(s).value.trim();
         const tiers = [...k.querySelectorAll('.nlmocdong')].map(r => ({n: Number(r.querySelector('.nlN').value.replace(/\D/g, '')),
-          k: Number(r.querySelector('.nlK').value.replace(',', '.'))})).filter(t => t.n > 0 && t.k > 0);
+          k: doiK(r.querySelector('.nlK').value)})).filter(t => t.n > 0 && t.k > 0);
         const data = {id: id || undefined, name: q('.nlTen'), unit: q('.nlDv'), sub_unit: q('.nlDvn'), per: Number(q('.nlPer')) || 0, tiers,
           active: act === 'nlSpAn' ? (cu && cu.active ? 0 : 1) : (cu ? cu.active : 1)};
         if (act === 'nlSpAn' && cu) Object.assign(data, {name: cu.name, unit: cu.unit, sub_unit: cu.sub_unit, per: cu.per, tiers: cu.tiers});

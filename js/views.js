@@ -45,6 +45,11 @@ const gio = h => {
   return m < 60 ? m + ' phút' : Math.floor(m/60) + 'g' + (m%60 ? String(m%60).padStart(2,'0') : '');
 };
 
+/* Cờ của một ca, nói bằng tiếng người. */
+const TEN_CO = {FAR_AWAY: 'ở xa quán', NO_CLOCK_OUT: 'quên chấm ra', TOO_LONG: 'ca dài bất thường',
+                OUT_LATE: 'ra trễ hơn giờ hết ca', EDITED: 'đã sửa giờ'};
+const tenCo = ds => (ds || []).map(f => TEN_CO[f] || f).join(', ');
+
 /* Thẻ "Giờ theo bộ phận" trong bảng công một người.
 
    Người làm cả gym lẫn barber thì hai bên hai hệ số, nên tổng giờ nhân một
@@ -316,7 +321,7 @@ me(data){
 
   return `<div class="wrap">
     <h2>Công của tôi</h2>
-    <p class="dim" style="margin:2px 0 14px">Tháng ${esc(data.month)}</p>
+    <p class="dim" style="margin:2px 0 14px">Tháng ${Number(data.month.slice(5))}/${data.month.slice(0, 4)}</p>
     <div class="stats">
       <div class="stat"><div class="n">${gio(data.total_hours)}</div><div class="l">Tổng giờ</div></div>
       <div class="stat"><div class="n">${data.rows.length}</div><div class="l">Số ca</div></div>
@@ -330,12 +335,7 @@ today(data, g){
   const rows = data.rows.length ? data.rows.map(r => {
     /* Cờ nào cũng dịch ra tiếng người — "FAR_AWAY" không nói lên điều gì
        lúc đang vội. */
-    const canhbao = r.flags.map(f => ({
-      FAR_AWAY:     `cách quán ${r.in_dist_m}m`,
-      NO_CLOCK_OUT: 'quên chấm ra',
-      TOO_LONG:     'ca dài bất thường',
-      EDITED:       'đã sửa giờ'
-    }[f] || f));
+    const canhbao = r.flags.map(f => f === 'FAR_AWAY' ? `cách quán ${r.in_dist_m}m` : TEN_CO[f] || f);
 
     /* Bấm vào là mở thẳng màn sửa giờ của đúng người, đúng ngày. Danh sách
        cờ nằm ngay đây, nên chỗ nhìn thấy lỗi cũng phải là chỗ sửa được. */
@@ -359,7 +359,8 @@ today(data, g){
   const dangLam = data.rows.filter(r => r.in_shift).length;
   /* "Đã sửa giờ" không phải việc cần làm — quản lý sửa xong rồi. Đếm nó
      vào đây thì số cảnh báo không bao giờ về 0 và người ta thôi nhìn nó. */
-  const coCo    = data.rows.filter(r => r.flags.some(f => f !== 'EDITED')).length;
+  const xem     = data.review || [];
+  const coCo    = xem.length + data.rows.filter(r => r.flags.some(f => f !== 'EDITED') && !xem.some(x => x.id === r.id)).length;
 
   return `<div class="wrap">
     <h2>Hôm nay</h2>
@@ -378,16 +379,20 @@ today(data, g){
         <div class="grow"><b>${esc(b.device)}</b><div class="dim">hết ngày ${esc(ngayDMY(b.until))}${b.vendor ? ' · ' + esc(b.vendor) : ''}</div></div><span class="dim">›</span></button>`).join('')}</div></div>` : ''}
     ${data.loi_moi ? `<button class="item loimoi" style="width:100%;text-align:left;margin-bottom:10px" data-act="tab" data-id="loiLog">
       <div class="grow"><b>🩺 ${data.loi_moi} lỗi mới trên app</b><div class="dim">bấm để xem — chụp gửi người sửa</div></div><span class="dim">›</span></button>` : ''}
-    ${(data.review || []).length ? `<div class="card plcanh" style="display:block;padding:12px 14px">
-      <b style="color:var(--warn)">⚠ ${data.review.length} ca ngày trước cần sửa giờ</b>
-      <div class="list" style="margin-top:8px">${data.review.map(c => `<div class="item">
+    ${xem.length ? `<div class="card plcanh" style="display:block;padding:12px 14px">
+      <b style="color:var(--warn)">⚠ ${xem.length} ca cần xem lại giờ</b>
+      <div class="list" style="margin-top:8px">${xem.map(c => `<div class="item xemca">
         <div class="grow"><b>${esc(c.employee)}</b> <span class="dim">· ${esc(c.date.slice(8, 10) + '/' + c.date.slice(5, 7))} · vào ${esc(c.in)}</span>
-          <div class="dim">${c.kind === 'long' ? `đang ghi ${String(c.hours).replace('.', ',')} giờ — quên chấm ra, hôm sau mới bấm`
-            : 'quên chấm ra — máy tự đóng 0 giờ'}${c.claim ? ` · <span style="color:var(--ok)">nhân viên báo về <b>${esc(c.claim)}</b> (${gio(c.claim_hours)})</span>` : ' · nhân viên chưa báo giờ về'}</div></div>
-        ${c.claim ? `<button class="btn pri nho" data-act="forgotApprove" data-id="${c.id}">Duyệt</button>` : ''}
-        <button class="btn ghost nho" data-act="empDay" data-emp="${c.employee_id}" data-date="${esc(c.date)}">Sửa tay</button>
+          <div class="dim">${c.kind === 'late' ? `bấm ra lúc <b>${esc(c.out)}</b> (${gio(c.hours)}) — trễ hơn 1 tiếng so với giờ hết ca. Ở lại làm thật, hay về rồi mới nhớ bấm?`
+            : (c.kind === 'long' ? `đang ghi ${String(c.hours).replace('.', ',')} giờ — quên chấm ra, hôm sau mới bấm` : 'quên chấm ra — máy tự đóng 0 giờ')
+              + (c.claim ? ` · <span style="color:var(--ok)">nhân viên báo về <b>${esc(c.claim)}</b> (${gio(c.claim_hours)})</span>` : ' · nhân viên chưa báo giờ về')}</div></div>
+        ${c.kind === 'late' ? `<button class="btn pri nho" data-act="attOk" data-id="${c.id}">Làm thật</button>`
+          : c.claim ? `<button class="btn pri nho" data-act="forgotApprove" data-id="${c.id}">Duyệt</button>` : ''}
+        <button class="btn ghost nho" data-act="empDay" data-emp="${c.employee_id}" data-date="${esc(c.date)}">Sửa giờ</button>
       </div>`).join('')}</div></div>` : ''}
     <div class="list">${rows}</div>
+    ${data.ngoai_luong && data.ngoai_luong.sp ? `<button class="item motdong" data-act="nlHomNay">
+      <span class="grow">🧴 <b>Ghi việc ngoài luồng hôm nay</b> <span class="dim">${data.ngoai_luong.n ? `· đã ghi ${data.ngoai_luong.n}` : '· chưa ghi ai'}</span></span><span class="dim">›</span></button>` : ''}
     <button class="btn ghost" data-act="kiosk" style="margin-top:14px">
       Mở màn hình mã cho quầy</button>
   </div>`;
@@ -405,8 +410,9 @@ employeeSheet(d, dsNhanVien){
 
   const hang = d.rows.map(r => {
     const nghi = !r.in;
-    const canhBao = r.flags.length
-      ? ` <span class="badge warn" title="${esc(r.flags.join(', '))}">!</span>` : '';
+    const loi = r.flags.filter(f => f !== 'EDITED');
+    const canhBao = loi.length ? ` <span class="badge warn" title="${esc(tenCo(r.flags))}">!</span>`
+      : r.flags.length ? ' <span class="dim" title="đã sửa giờ">✎</span>' : '';
 
     return `<tr class="${nghi ? 'nghi' : ''}">
       <th>Ngày ${r.day}</th>
@@ -466,12 +472,27 @@ employeeSheet(d, dsNhanVien){
       </table>
     </div>
 
+    ${Views.ngoaiLuongThang(d.side, d.total_pay !== null)}
+
     <div class="row" style="margin-top:12px;gap:8px">
       <button class="btn ghost" data-act="csvEmp">Tải file CSV</button>
       ${suaDuoc ? `<button class="btn ghost" data-act="tab" data-id="timesheet"
          >‹ Cả quán</button>` : ''}
     </div>
   </div>`;
+},
+
+/* Việc ngoài luồng trong tháng, ngay dưới bảng công: ngày nào đạt mốc nào,
+   mỗi giờ thêm bao nhiêu — người làm tự thấy, khỏi phải đi hỏi. */
+ngoaiLuongThang(ds, quanLy){
+  if (!ds || !ds.length) return '';
+  const so = n => (n || 0).toLocaleString('vi-VN', {maximumFractionDigits: 1});
+  return `<h3 class="muc">🧴 Việc ngoài luồng <span class="dim">· cộng thêm ${tienLuong(ds.reduce((s, j) => s + j.amount, 0))}</span></h3>
+    <div class="list">${ds.map(j => `<div class="item">
+      <div class="grow"><b>${ngayDMY(j.date).slice(0, 5)}</b> · ${esc(j.product)} mốc ${so(j.tier_n)} ${esc(j.unit)}
+        <div class="dim">+${so(j.rate)}k/giờ × ${so(j.hours)} giờ</div></div>
+      <b style="color:var(--ok);white-space:nowrap">${tienLuong(j.amount)}</b></div>`).join('')}</div>
+    <p class="dim" style="margin-top:6px">${quanLy ? 'Chưa nằm trong “Thành tiền” ở trên; tự vào bảng lương thành một dòng riêng.' : 'Tự cộng vào bảng lương cuối tháng.'}</p>`;
 },
 
 /* ---------------- quản lý: sửa công một ngày ---------------- */
@@ -491,10 +512,7 @@ attEdit(d){
       <div class="row" style="margin-bottom:10px">
         <b class="grow">${r.id ? 'Ca ' + (i + 1) : 'Thêm ca mới'}</b>
         ${r.flags && r.flags.length
-          ? `<span class="badge warn">${esc(r.flags.map(f => ({
-               FAR_AWAY: 'ở xa quán', NO_CLOCK_OUT: 'quên chấm ra',
-               TOO_LONG: 'ca quá dài', EDITED: 'đã sửa'
-             }[f] || f)).join(', '))}</span>` : ''}
+          ? `<span class="badge warn">${esc(tenCo(r.flags))}</span>` : ''}
       </div>
       <div class="hai">
         <div class="field" style="margin:0">
@@ -506,7 +524,9 @@ attEdit(d){
           <input class="cout" type="time" value="${esc(r.out || '')}">
         </div>
       </div>
-      ${dsBp.length ? `<div class="field" style="margin:10px 0 0">
+      <div class="cgio"></div>
+      ${dsBp.length === 1 ? `<input class="cbp" type="hidden" value="${dsBp[0].id}">`
+        : dsBp.length ? `<div class="field" style="margin:10px 0 0">
         <label>Bộ phận <span class="dim">— để tính đúng hệ số của bên đó</span></label>
         <select class="cbp">
           <option value="0">— chưa ghi —</option>
@@ -528,9 +548,7 @@ attEdit(d){
     </div>`;
 
   return `<div class="wrap">
-    <div class="row" style="margin-bottom:14px">
-      <button class="badge" data-act="tab" data-id="me">‹ Quay lại</button>
-    </div>
+    <button class="lui" data-act="tab" data-id="${d.ve === 'today' ? 'today">‹ Hôm nay' : 'me">‹ Bảng công'}</button>
     <h2>Sửa công</h2>
     <p class="dim" style="margin:2px 0 14px">${esc(d.employee.name)} · ngày ${ngay}</p>
 
@@ -557,7 +575,7 @@ timesheet(data){
     <button class="item" style="width:100%;text-align:left"
             data-act="empSheet" data-id="${r.employee_id}">
       <div class="grow">
-        <b>${esc(r.name)}</b>
+        <b>${esc(r.name)}</b>${r.nghi ? ' <span class="badge bad">đã nghỉ</span>' : ''}
         <div class="dim">${r.shifts ? r.shifts + ' ca' : 'chưa có ca nào'}${
           r.flagged ? ' · <span style="color:var(--warn)">' + r.flagged + ' ca cần xem lại</span>' : ''}</div>
       </div>
@@ -583,7 +601,7 @@ timesheet(data){
   return `<div class="wrap wide">
     <div class="row" style="margin-bottom:14px">
       <div class="grow"><h2>Bảng công cả quán</h2>
-        <div class="dim">Tháng ${esc(data.month)}</div></div>
+        <div class="dim">Tháng ${Number(data.month.slice(5))}/${data.month.slice(0, 4)}</div></div>
       <input type="month" id="month" value="${esc(data.month)}"
              style="padding:8px;border-radius:10px;background:var(--bg3);border:1px solid var(--line)">
     </div>
@@ -693,7 +711,7 @@ staffEdit(e, depts){
 
   return `<div class="wrap">
     <div class="row" style="margin-bottom:16px">
-      <button class="badge" data-act="tab" data-id="staff">‹ Quay lại</button>
+      <button class="lui" data-act="tab" data-id="staff">‹ Nhân viên</button>
     </div>
     <h2>${moi ? 'Thêm nhân viên' : esc(e.name)}</h2>
 
@@ -792,7 +810,7 @@ staffEdit(e, depts){
 doiMatKhau(){
   return `<div class="wrap">
     <div class="row" style="margin-bottom:16px">
-      <button class="badge" data-act="tab" data-id="more">‹ Quay lại</button>
+      <button class="lui" data-act="tab" data-id="more">‹ Thêm</button>
     </div>
     <h2>Đổi mật khẩu</h2>
     <form id="pwForm" style="margin-top:14px">
@@ -825,10 +843,11 @@ caLoi(d){
   if (!ds.length) return '';
   const gioPhut = ts => new Date(ts * 1000).toLocaleTimeString('vi-VN', {hour: '2-digit', minute: '2-digit'});
   const mota = c => c.kind === 'long' ? `<b>${String(c.hours).replace('.', ',')} giờ</b> — dài bất thường (quên chấm ra, hôm sau mới bấm). Đang <b>được tính đủ</b> vào lương.`
+    : c.kind === 'late' ? `bấm ra lúc <b>${esc(c.out)}</b>, trễ hơn giờ hết ca hơn 1 tiếng (đang tính ${gio(c.hours)}). Làm thật thì bấm “Làm thật” ở màn Hôm nay.`
     : c.kind === 'open' ? 'chưa chấm ra — chưa tính giờ nào.'
     : 'quên chấm ra, máy tự đóng <b>0 giờ</b> — chưa tính giờ nào.';
   return `<div class="card plcanh">
-    <div class="grow"><b>⚠ ${ds.length} ca cần sửa trước khi trả lương</b>
+    <div class="grow"><b>⚠ ${ds.length} ca cần xem lại trước khi trả lương</b>
       <ul>${ds.map(c => `<li>${ngayDMY(c.date).slice(0, 5)} · vào ${gioPhut(c.in)} · ${mota(c)}</li>`).join('')}</ul>
       <div class="dim">Mở bảng công, bấm ✎ ở ngày đó để điền giờ ra đúng — lương tự tính lại.</div></div>
     <button class="btn nho" data-act="empSheet" data-id="${d.employee.id}">Mở bảng công</button>
@@ -911,10 +930,10 @@ payroll(d, dsNhanVien){
       : (src === 'hours' || src === 'tn' || src === 'nl')
         ? `<span class="tugio" data-v="${r.qty_exact}" title="${src === 'tn' ? 'giờ công chính thức tính ở Level này' : src === 'nl' ? 'giờ công của những ngày đạt mốc này'
             : (r.department ? 'giờ công bên ' + esc(r.department) : 'tổng giờ công tháng này')}">${so(r.qty)}</span><small>giờ</small>`
-        : `<input class="o num" data-f="qty" inputmode="decimal" value="${r.qty || ''}" placeholder="0">`;
+        : `<input class="o num" data-f="qty" inputmode="decimal" value="${soGo(r.qty)}" placeholder="0">`;
     const heSo = tu
       ? `<span class="hsco" data-v="${r.rate}">${so(r.rate || 0)}</span><small>${src === 'tn' || src === 'nl' ? 'k/giờ' : 'k'}</small>`
-      : `<input class="o num" data-f="rate" inputmode="decimal" value="${r.rate || ''}" placeholder="0"><small>${src === 'hours' ? 'k/giờ' : 'k'}</small>`;
+      : `<input class="o num" data-f="rate" inputmode="decimal" value="${soGo(r.rate)}" placeholder="0"><small>${src === 'hours' ? 'k/giờ' : 'k'}</small>`;
     return `<tr data-id="${r.id}" class="plrow ${src}${dau ? '' : ' phu'}">
       <td class="plkhoan">${tu ? `<div class="plten">${esc(ten)}</div>`
           : `<input class="o oten" data-f="label" value="${esc(r.label)}" placeholder="tên khoản">`}
@@ -938,7 +957,7 @@ payroll(d, dsNhanVien){
       ${dsNhanVien.map(e => { const tt = (d.status || {})[e.id];
         return `<button class="chip${e.id===d.employee.id?' on':''}" data-act="pickEmp" data-id="${e.id}"
          title="${tt === 'seen' ? 'đã gửi, nhân viên đã xem' : tt === 'sent' ? 'đã gửi, chưa xem' : ''}"
-         >${esc(e.name)}${tt ? `<span class="guitag ${tt}">${tt === 'seen' ? '✓✓' : '✓'}</span>` : ''}</button>`; }).join('')}
+         >${esc(e.name)}${e.nghi ? '<span class="nghitag">đã nghỉ</span>' : ''}${tt ? `<span class="guitag ${tt}">${tt === 'seen' ? '✓✓' : '✓'}</span>` : ''}</button>`; }).join('')}
     </div>
 
     ${d.split ? `<div class="chips">
@@ -965,7 +984,10 @@ payroll(d, dsNhanVien){
     </div>
 
     <div class="card guicard${d.published ? (d.published.changed ? ' canh' : ' da') : ''}">
-      ${d.published ? `<div class="grow">
+      ${d.nghi && !d.published ? `<div class="grow"><b>${esc(d.employee.name)} đã nghỉ</b>
+          <div class="dim">Tài khoản không còn đăng nhập được nên không gửi trong app — bấm “Lưu ảnh” rồi gửi qua Zalo.</div></div>
+        <button class="btn nho" data-act="sharePay">🖼 Lưu ảnh</button>`
+      : d.published ? `<div class="grow">
           <b>${d.published.changed ? '⚠ Đã sửa sau khi gửi' : '✓ Đã gửi cho ' + esc(d.employee.name)}</b>
           <div class="dim">Gửi lúc ${ngayGio(d.published.at)} · ${tienLuong(d.published.total)}${
             d.published.seen_at ? ` · đã xem ${ngayGio(d.published.seen_at)}` : ' · chưa xem'}${
@@ -977,6 +999,7 @@ payroll(d, dsNhanVien){
         <button class="btn pri nho" data-act="payPublish">Gửi cho nhân viên</button>`}
     </div>
 
+    ${d.dang_ca ? `<p class="dim" style="margin:-4px 2px 12px">⏱ ${esc(d.employee.name)} đang trong ca từ ${gioPhut(d.dang_ca)} — giờ của ca này cộng vào lương sau khi chấm ra${d.published ? '' : ', nên hết ca hãy gửi'}.</p>` : ''}
     ${Views.caLoi(d)}
 
     <div class="tblwrap">
@@ -1032,9 +1055,11 @@ payrollAll(d, dsNhanVien){
   const so = n => (n || 0).toLocaleString('vi-VN', {maximumFractionDigits: 1});
   const tien = n => n ? tienLuong(n) : '<span class="zero">—</span>';
   const thang = Number(d.month.slice(5));
-  const chuaGui = d.rows.filter(r => r.total > 0 && (!r.sent || r.sent.changed)).length;
+  const chuaGui = d.rows.filter(r => r.active && r.total > 0 && (!r.sent || r.sent.changed)).length;
+  const daNghi  = d.rows.filter(r => !r.active && r.total > 0);
   const coLoi   = d.rows.filter(r => r.ca_loi).length;
-  const gui = r => !r.sent ? '<span class="badge">chưa gửi</span>'
+  const gui = r => !r.active && !r.sent ? '<span class="dim">gửi ảnh qua Zalo</span>'
+    : !r.sent ? '<span class="badge">chưa gửi</span>'
     : r.sent.changed ? '<span class="badge warn">đã sửa sau khi gửi</span>'
     : r.sent.seen ? '<span class="badge on">✓✓ đã xem</span>' : '<span class="badge on">✓ đã gửi</span>';
   return `<div class="wrap wide">
@@ -1044,7 +1069,7 @@ payrollAll(d, dsNhanVien){
     </div>
     <div class="chips">
       <button class="chip on" data-act="payAll">📋 Cả nhóm</button>
-      ${dsNhanVien.map(e => `<button class="chip" data-act="pickEmp" data-id="${e.id}">${esc(e.name)}</button>`).join('')}
+      ${dsNhanVien.map(e => `<button class="chip" data-act="pickEmp" data-id="${e.id}">${esc(e.name)}${e.nghi ? '<span class="nghitag">đã nghỉ</span>' : ''}</button>`).join('')}
     </div>
 
     <div class="card plhead">
@@ -1082,6 +1107,9 @@ payrollAll(d, dsNhanVien){
         </tr></tfoot>
       </table>
     </div>
+    ${daNghi.length ? `<div class="card plcanh" style="margin-top:10px"><div class="grow">
+      <b>${esc(daNghi.map(r => r.name).join(', '))} đã nghỉ nhưng tháng này còn giờ công</b>
+      <div class="dim">Tài khoản đã xoá nên không xem được trong app — mở bảng của người đó, bấm “Lưu ảnh” rồi gửi qua Zalo.</div></div></div>` : ''}
     <p class="dim" style="margin-top:8px">Bấm vào một người để mở bảng chi tiết và sửa. Số ở đây lấy thẳng từ bảng từng người.</p>
 
     <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
@@ -1581,11 +1609,12 @@ schedule(d, ngayXem){
 
     ${Views.soBuoi(d.counts, d)}
 
-    ${!d.published ? `<div class="row xepnut" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
+    ${!d.published && d.days[6].date >= ngayVN(new Date()) ? `<div class="row xepnut" style="gap:8px;flex-wrap:wrap;margin-bottom:12px">
       ${thieu.length ? `<button class="btn" data-act="auto">Máy xếp giúp những ô còn trống</button>` : ''}
-      ${coCa ? `<button class="btn" data-act="autoLai">🔄 Xoá hết &amp; xếp lại</button>
-                <button class="btn nho" data-act="xoaTuan">🗑 Xoá hết ca tuần này</button>` : ''}
-    </div>` : ''}
+      ${coCa ? `<button class="btn" data-act="autoLai">🔄 Xoá &amp; xếp lại</button>
+                <button class="btn nho" data-act="xoaTuan">🗑 Xoá ca tuần này</button>` : ''}
+    </div>
+    ${coCa && d.days.some(n => n.today) ? '<p class="dim" style="margin:-4px 0 12px">Tuần đang chạy: hai nút xoá chỉ đụng ca <b>chưa tới giờ</b>, ca đã qua giữ nguyên.</p>' : ''}` : ''}
 
     ${Views.scheduleGrid(d, ngayXem)}
 
@@ -1603,46 +1632,57 @@ schedule(d, ngayXem){
   </div>`;
 },
 
+/* Máy này cứ thoát ra là mất đăng nhập: chỉ đúng cách sửa của loại máy đó. */
+giuDangNhap(n){
+  const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua);
+  const trong = /Zalo|FBAN|FBAV|Instagram/i.test(ua);
+  const web = esc(location.host);
+  return `<div class="card giudn">
+    <b>📌 Máy này không nhớ đăng nhập</b>
+    <p>Tuần này bạn đã phải đăng nhập ${n} lần trên máy này. ${trong ? 'Bạn đang mở web bên trong Zalo / Facebook, thoát ra là mất.'
+      : `Thường là do mở web trong tab ${ios ? 'Riêng tư' : 'Ẩn danh'}, hoặc bấm link từ trong Zalo.`}</p>
+    <p><b>Cách sửa một lần:</b> ${ios
+      ? `mở <b>Safari</b> (tab thường) → vào <b>${web}</b> → nút Chia sẻ (ô vuông có mũi tên lên) → <b>Thêm vào MH chính</b>.`
+      : `mở <b>Chrome</b> (tab thường) → vào <b>${web}</b> → nút ⋮ ở góc trên → <b>Thêm vào Màn hình chính</b>.`}
+      Sau đó bấm biểu tượng VT Gym ngoài màn hình, đăng nhập một lần là xong.</p>
+    <button class="btn ghost nho" data-act="giuXong">Đã hiểu</button></div>`;
+},
+
 /* ---------------- trang gom các mục ít dùng ---------------- */
 more(){
-  const muc = API.isManager() ? [
-    ['home',      '⏱', 'Chấm công của tôi'],
-    ['revenue',   '📈', 'Doanh thu & chốt ca'],
-    ['closeDay',  '🗂', 'Lịch sử chốt ca theo ngày'],
-    ['debts',     '📒', 'Công nợ khách'],
-    ['cards',     '🎓', 'Duyệt thẻ HSSV'],
-    ['fpOld',     '🖐', 'Vân tay lấy lại (ai lấy, khôi phục)'],
-    ['baoHanh',   '🔧', 'Sửa chữa · bảo hành thiết bị'],
-    ['loiLog',    '🩺', 'Lỗi máy chủ (để báo người sửa)'],
-    ['goods',     '🥤', 'Hàng hoá & tồn kho'],
-    ['packs',     '🎫', 'Gói tập & dịch vụ'],
-    ['me',        '📋', 'Công của tôi'],
-    ['timesheet', '📊', 'Bảng công cả quán'],
-    ['payroll',   '💰', 'Bảng lương'],
-    ['ngoaiLuong','🧴', 'Việc ngoài luồng (lược nước hoa, mặt nạ…)'],
-    ['staff',     '👤', 'Nhân viên'],
-    ['depts',     '🏷', 'Bộ phận'],
-    ['settings',  '⚙︎', 'Cài đặt'],
-  ] : [];
-  /* Máy quầy không có mật khẩu để đổi — chỉ chủ biết mật khẩu của nó. */
-  const quay = API.user.role === 'counter';
-  if (API.user.role === 'owner') muc.push(['saoLuu', '💾', 'Sao lưu dữ liệu']);
-  if (API.user.role === 'counter' || API.isManager()) muc.unshift(['vanTay', '🖐', 'Máy vân tay']);
-  if (!quay) muc.unshift(['luongToi', '💰', 'Lương của tôi']);
-  muc.unshift(['soTay', '📖', 'Sổ tay · hỏi đáp']);
-  if (!quay) muc.push(['doiMatKhau', '🔑', 'Đổi mật khẩu']);
+  const vai = API.user.role, ql = API.isManager(), quay = vai === 'counter';
+  const toi = [
+    ql && ['home', '⏱', 'Chấm công'],
+    ql && ['me', '📋', 'Công của tôi'],
+    /* Máy quầy không có lương, cũng không có mật khẩu để đổi — chỉ chủ biết. */
+    !quay && ['luongToi', '💰', 'Lương của tôi'],
+    !quay && ['doiMatKhau', '🔑', 'Đổi mật khẩu'],
+  ];
+  /* Xếp theo VIỆC chứ không xếp một dãy: hai mươi mấy dòng liền nhau thì lần
+     nào cũng phải dò từ trên xuống. Chủ mở app là xem tiền và người, phần
+     "của tôi" để cuối; quản lý còn phải tự chấm công nên để đầu. */
+  const nhom = ql ? [
+    ['Của tôi', toi],
+    ['Quầy & tiền', [
+      ['revenue', '📈', 'Doanh thu'], ['closeDay', '🗂', 'Lịch sử chốt ca'], ['debts', '📒', 'Công nợ khách'],
+      ['goods', '🥤', 'Hàng hoá · kho'], ['packs', '🎫', 'Gói tập · dịch vụ']]],
+    ['Hội viên', [
+      ['nhacHan', '⏰', 'Nhắc gia hạn'], ['cards', '🎓', 'Duyệt thẻ HSSV'],
+      ['vanTay', '🖐', 'Máy vân tay'], ['fpOld', '♻️', 'Vân tay lấy lại']]],
+    ['Nhân viên & lương', [
+      ['timesheet', '📊', 'Bảng công'], ['payroll', '💵', 'Bảng lương'], ['ngoaiLuong', '🧴', 'Việc ngoài luồng'],
+      ['staff', '👤', 'Nhân viên'], ['depts', '🏷', 'Bộ phận']]],
+    ['Phòng tập', [['soTay', '📖', 'Sổ tay · hỏi đáp'], ['baoHanh', '🔧', 'Sửa · bảo hành']]],
+    ['Hệ thống', [['settings', '⚙️', 'Cài đặt'], vai === 'owner' && ['saoLuu', '💾', 'Sao lưu dữ liệu'], ['loiLog', '🩺', 'Lỗi trên app']]],
+  ] : [['', [['soTay', '📖', 'Sổ tay · hỏi đáp'], quay && ['vanTay', '🖐', 'Máy vân tay'], ...toi]]];
+  if (vai === 'owner') nhom.push(nhom.shift());
 
   return `<div class="wrap">
     <h2>Thêm</h2>
-    <p class="dim" style="margin:2px 0 14px">${esc(API.user.name)}</p>
-    <div class="list">
-      ${muc.map(m => `<button class="item" style="width:100%;text-align:left"
-          data-act="tab" data-id="${m[0]}">
-          <span style="font-size:19px;width:26px;flex:none">${m[1]}</span>
-          <span class="grow"><b>${m[2]}</b></span>
-          <span class="dim">›</span>
-        </button>`).join('')}
-    </div>
+    <p class="dim" style="margin:2px 0 4px">${esc(API.user.name)}</p>
+    ${nhom.map(([ten, ds]) => `${ten ? `<h3 class="mucten">${ten}</h3>` : ''}
+      <div class="mucluoi">${ds.filter(Boolean).map(m => `<button class="mucnut" data-act="tab" data-id="${m[0]}">
+        <span aria-hidden="true">${m[1]}</span><b>${m[2]}</b></button>`).join('')}</div>`).join('')}
     ${quay ? `<p class="dim" style="margin:14px 0 8px">Máy tính ở quầy giữ đăng nhập mãi, không cần đăng nhập lại mỗi ngày.
         Muốn đăng xuất phải có số + mật khẩu của chủ / quản lý — nhân viên bấm nhầm không sao.</p>
       <details class="card quayout">
@@ -1668,7 +1708,7 @@ kiosk(mayCoDinh){
     <div class="muted">Mã chấm công</div>
     <div class="code" id="kioskCode">——————</div>
     <div class="bar"><i id="kioskBar" style="width:100%"></i></div>
-    <div class="dim">Mã tự đổi 30 giây một lần</div>
+    <div class="dim" id="kioskLoi">Mã tự đổi 30 giây một lần</div>
     ${mayCoDinh ? '' : `<button class="btn ghost" data-act="back"
        style="max-width:220px;margin-top:20px">Đóng</button>`}
   </div>`;

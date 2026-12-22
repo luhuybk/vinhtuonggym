@@ -125,7 +125,7 @@ h2{font-size:19px;margin:0 0 2px;letter-spacing:-.4px}
 /* ---------------- thông báo ---------------- */
 .toast{position:fixed;left:50%;transform:translateX(-50%);
        bottom:calc(80px + env(safe-area-inset-bottom));z-index:90;
-       max-width:calc(100vw - 32px);padding:12px 18px;border-radius:99px;
+       width:max-content;max-width:min(calc(100vw - 32px),480px);padding:12px 18px;border-radius:18px;
        background:var(--bg4);border:1px solid var(--line);box-shadow:var(--shadow);
        font-size:14px;font-weight:500;text-align:center}
 .toast.ok{background:var(--ok2);border-color:var(--ok2);color:#04140c}
@@ -192,6 +192,13 @@ h2{font-size:19px;margin:0 0 2px;letter-spacing:-.4px}
                         text-align:left;white-space:nowrap}
 .tblwrap thead th{background:var(--bg3);font-weight:600;font-size:12px;color:var(--tx2)}
 .tblwrap .num{text-align:right;font-variant-numeric:tabular-nums}
+/* Doanh thu theo ngày: 6 cột phải vừa một màn điện thoại, khỏi vuốt ngang mới thấy chuyển khoản. */
+@media(max-width:560px){
+  .theongay th,.theongay td{padding:8px 4px;white-space:nowrap}
+  .theongay th:first-child,.theongay td:first-child{padding-left:10px}
+  .theongay th:last-child,.theongay td:last-child{padding-right:10px}
+  .theongay thead th{font-size:11px}
+}
 
 /* ---------------- thời khoá biểu ---------------- */
 .tkb{min-width:560px}
@@ -866,6 +873,7 @@ button.ctdong:hover{background:var(--bg3)}
 .guicard.canh b{color:var(--warn)}
 .guicard.da b{color:var(--ok)}
 .guitag{font-size:10px;font-weight:700;margin-left:5px;padding:1px 5px;border-radius:6px;background:var(--bg3,rgba(127,127,127,.18))}
+.nghitag{font-size:10px;font-weight:600;margin-left:5px;padding:1px 5px;border-radius:6px;color:var(--bad);background:var(--bg3,rgba(127,127,127,.18))}
 .guitag.seen{color:var(--ok)}
 .guitag.sent{color:var(--tx3)}
 .guitag.moi{color:#fff;background:var(--bad)}
@@ -1189,6 +1197,8 @@ table.pl.plall tfoot td.pltien{color:var(--ok);font-size:17px}
 .quendong{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line);font-size:14px}
 .quengio{padding:8px 10px;border-radius:10px;background:var(--bg3);border:1px solid var(--line);color:var(--tx);font-size:15px;min-width:120px}
 .plcanh .list .item{align-items:center;gap:8px;flex-wrap:wrap}
+/* Câu giải thích dài + 2 nút: màn hẹp thì nút xuống dòng riêng, đừng ép chữ thành một cột. */
+.xemca>.grow{flex:1 1 230px}
 .loimoi{border-color:color-mix(in srgb,var(--bad) 45%,transparent)}
 .loidong code{display:block;white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.45;color:var(--tx)}
 
@@ -1306,3 +1316,96 @@ table.pl.plall tfoot td.pltien{color:var(--ok);font-size:17px}
 .nlsp input,#nlLam{padding:8px 10px;border-radius:9px;background:var(--bg3);border:1px solid var(--line);color:var(--tx);font-size:14px}
 .nlbang{margin-top:8px;display:flex;flex-direction:column;gap:6px}
 .nlmocdong{gap:6px;align-items:center} .nlmocdong .nlN{width:110px} .nlmocdong .nlK{width:70px}
+
+/* Quầy: báo nhầm + không thu tiền */
+.nhamnut{background:none;border:0;padding:2px 4px;font-size:12px;color:var(--tx3);text-decoration:underline;font-weight:500}
+.nhamform{padding:12px 14px;border:1px solid var(--warn);border-radius:12px;margin:2px 0 8px;background:var(--bg2)}
+.nhamform .slots{margin:8px 0}
+.nhamform .o,.nochon.mien .o{width:100%;text-align:left}
+.nhamform p{margin:8px 0}
+.nhamds{margin-top:16px}
+.nhamds .item{opacity:.92}
+.gach{text-decoration:line-through;text-decoration-thickness:1px;opacity:.7}
+.tienkh.mien{color:var(--tx2)}
+.nhamql{border-color:var(--warn)}
+.nhamdong{padding:10px 0;border-top:1px solid var(--line)}
+.nhamly{font-size:13px;margin-top:3px}
+/* Nhãn vân tay nằm dưới thanh menu trái trên máy tính — để góc phải thì nó đè
+   lên đúng nút "Thu" của giỏ hàng. */
+@media (min-width:900px){ #vtChip{right:auto;left:10px;max-width:190px;text-align:left;line-height:1.35;border-radius:12px} }
+/* Giỏ hàng: hai nút thu thẳng, mỗi cách trả một màu để tay quen. */
+.haithu{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.haithu .btn{padding:10px 6px 12px;font-size:16px;line-height:1.35;font-variant-numeric:tabular-nums}
+.haithu small{display:block;font-size:13px;font-weight:600;opacity:.92}
+.btn.tm{background:var(--ok2);border-color:var(--ok2);color:#04140c}
+.giophu{display:flex;gap:8px;margin-top:10px}
+.giophu .btn{flex:1 1 auto;padding:9px 6px;font-size:13px;color:var(--tx2)}
+.giokieu{margin:12px 0 10px;gap:10px}
+
+/* ---- dùng chung ---- */
+/* .item là flex nên thuộc tính hidden không ăn — ép ở một chỗ cho mọi danh sách. */
+.item[hidden],tr[hidden]{display:none !important}
+.item.motdong{width:100%;text-align:left;margin-top:12px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg2)}
+.xemhet{display:block;width:100%;margin-top:8px}
+
+/* Vạch chạy trên đầu khi mạng chậm (app.js bật sau 0,35 giây). */
+.dangtai::after{content:'';position:fixed;left:0;top:0;z-index:95;height:3px;width:35%;
+  background:linear-gradient(90deg,transparent,var(--acc),transparent);animation:chayvach 1.1s linear infinite}
+@keyframes chayvach{from{transform:translateX(-100%)}to{transform:translateX(330%)}}
+@media (prefers-reduced-motion:reduce){ .dangtai::after{width:100%;animation:none;opacity:.6} }
+
+/* Giỏ đang gửi: mờ đi, chưa cho bấm. */
+#cart.khoa{opacity:.55;pointer-events:none}
+
+/* Trang Thêm: gom nhóm, ô bấm 2 cột */
+.mucten{margin:18px 0 8px;font-size:12px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--tx2)}
+.mucluoi{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.mucnut{display:flex;align-items:center;gap:10px;min-height:54px;padding:8px 12px;text-align:left;line-height:1.3;
+        background:var(--bg2);border:1px solid var(--line);border-radius:12px;color:var(--tx)}
+.mucnut span{font-size:19px;width:24px;flex:none;text-align:center}
+.mucnut b{font-size:14px;font-weight:600;min-width:0}
+@media (hover:hover){ .mucnut:hover{border-color:var(--acc)} }
+@media (min-width:720px){ .mucluoi{grid-template-columns:repeat(3,minmax(0,1fr))} }
+@media (min-width:1100px){ .mucluoi{grid-template-columns:repeat(4,minmax(0,1fr))} }
+
+/* Sửa công: số giờ hiện theo lúc gõ */
+.cgio{min-height:20px;margin-top:6px;font-size:13px;color:var(--tx2)}
+.cgio.canh{color:var(--warn);font-weight:600}
+
+/* Màn mã chấm công lúc rớt mạng */
+#kioskLoi.hong{color:var(--warn);font-size:15px;font-weight:600;max-width:min(90vw,460px);text-align:center}
+
+/* Máy không giữ đăng nhập */
+.giudn{border-color:color-mix(in srgb,var(--warn) 55%,transparent);padding:12px 14px;margin-bottom:12px;font-size:14px;line-height:1.55}
+.giudn p{margin:6px 0} .giudn > b{color:var(--warn)}
+
+/* Nhắc gia hạn */
+.nhacket{padding:11px 14px;border-color:rgba(61,220,151,.4);background:rgba(61,220,151,.07)}
+.nhacdong{align-items:flex-start}
+.nhacdong.xong{opacity:.72}
+.nhacnut{gap:8px;margin-top:10px;flex-wrap:wrap}
+.nhacnut .btn{width:auto;text-decoration:none}
+.nhacnut a.btn.ghost{color:var(--tx)}
+.nhacda{margin-top:6px;font-size:13px;color:var(--ok)}
+.nhacmau{margin-top:14px} .nhacmau summary{cursor:pointer;font-weight:600}
+.nhacmau textarea{width:100%;padding:10px 12px;border-radius:10px;background:var(--bg3);border:1px solid var(--line);
+                  color:var(--tx);font:inherit;font-size:14px;line-height:1.5;resize:vertical}
+
+/* ---------- gia hạn gói: thanh thu tiền luôn nằm dưới màn ---------- */
+.goikhoa{margin:14px 0 6px;border:1px dashed var(--line);border-radius:12px;padding:9px 12px}
+.goikhoa summary{font-size:13px;font-weight:600;color:var(--tx3);cursor:pointer}
+.goikhoa .goi{margin-top:10px}
+.rnthu{margin-top:12px}
+.rnthu.co{position:sticky;bottom:calc(66px + env(safe-area-inset-bottom));z-index:30;padding:11px 12px 12px;
+          background:var(--bg2);border:1px solid var(--acc);border-radius:16px;box-shadow:0 -6px 26px rgba(0,0,0,.5)}
+.rntom{display:flex;justify-content:space-between;gap:10px;align-items:baseline;margin-bottom:9px;font-size:14px}
+.rntom .dim{white-space:nowrap}
+.rntom .dim b{color:var(--tx)}
+.rnthu .seg{margin-bottom:9px}
+.rnthu .seg.cho button{border-color:var(--warn);color:var(--tx)}
+@media (min-width:900px){
+  .rnthu.co{bottom:16px;display:flex;align-items:center;gap:14px;padding:12px 14px}
+  .rnthu.co .rntom{flex-direction:column;gap:2px;margin:0;min-width:170px}
+  .rnthu.co .seg{margin:0;flex:0 0 300px}
+  .rnthu.co .btn{flex:1;margin:0}
+}

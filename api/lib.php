@@ -98,10 +98,49 @@ if (!defined('SH_CODE_PERIOD')) define('SH_CODE_PERIOD', 30);
 /* Ca mở quá số giờ này mà chưa chấm ra thì coi như quên, cron tự đóng
    và gắn cờ cho quản lý xử lý — thay vì để treo mãi làm hỏng báo cáo. */
 if (!defined('SH_MAX_SHIFT_HOURS')) define('SH_MAX_SHIFT_HOURS', 14);
+if (!defined('SH_PHIEN_NGAY')) define('SH_PHIEN_NGAY', 90);        // máy không mở app chừng này ngày → đăng nhập lại
 
 $DB_FILE = defined('SH_DB_FILE') ? SH_DB_FILE : __DIR__ . '/data/shifthub.sqlite';
 
 /* ---------------- kết nối ---------------- */
+
+/* Hai lớp nhỏ này để nhiều máy cùng dùng một lúc không bị "database is
+   locked". SQLite có chịu ĐỢI máy kia ghi xong (busy_timeout 5 giây), nhưng
+   chỉ khi yêu cầu này không đang đọc dở — đang đọc dở mà xin ghi thì nó báo
+   lỗi ngay, vì sợ hai bên đợi nhau mãi.
+
+   1. Lấy MỘT dòng (fetch / fetchColumn) xong là đóng câu đọc luôn. Cả code
+      chỉ dùng fetchAll() hoặc lấy đúng một dòng; muốn lặp từng dòng thì
+      dùng fetchAll(), đừng gọi fetch() nhiều lần.
+   2. Giao dịch nào cũng xin khoá ghi ngay từ đầu (BEGIN IMMEDIATE), không
+      đợi tới câu ghi đầu tiên ở giữa chừng. */
+class ShCau extends PDOStatement {
+  protected function __construct() {}
+  #[\ReturnTypeWillChange]
+  public function fetch($mode = 0, $ori = PDO::FETCH_ORI_NEXT, $off = 0) {
+    $r = parent::fetch($mode, $ori, $off);
+    $this->closeCursor();
+    return $r;
+  }
+  #[\ReturnTypeWillChange]
+  public function fetchColumn($col = 0) {
+    $r = parent::fetchColumn($col);
+    $this->closeCursor();
+    return $r;
+  }
+}
+class ShKho extends PDO {
+  private static $mo = null;                     // kho đang có giao dịch mở
+  public function beginTransaction(): bool { $this->exec('BEGIN IMMEDIATE'); self::$mo = $this; return true; }
+  public function commit(): bool   { $this->exec('COMMIT');   self::$mo = null; return true; }
+  public function rollBack(): bool { self::$mo = null; $this->exec('ROLLBACK'); return true; }
+  /* out() báo lỗi giữa chừng thì gọi: huỷ phần đang ghi dở, để việc chạy sau
+     khi trả lời (sao lưu) không dính vào giao dịch còn treo. */
+  public static function boDo(): void {
+    if (!self::$mo) return;
+    try { self::$mo->rollBack(); } catch (Throwable $e) { self::$mo = null; }
+  }
+}
 
 function db(): PDO {
   static $pdo = null;
@@ -119,9 +158,10 @@ function db(): PDO {
     @file_put_contents($dir . '/.htaccess', "Require all denied\nOrder allow,deny\nDeny from all\n");
 
   try {
-    $pdo = new PDO('sqlite:' . $DB_FILE, null, null, [
+    $pdo = new ShKho('sqlite:' . $DB_FILE, null, null, [
       PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
       PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+      PDO::ATTR_STATEMENT_CLASS    => ['ShCau', []],
     ]);
   } catch (Throwable $e) {
     shFail('Không mở được cơ sở dữ liệu: ' . $e->getMessage(), 503);
@@ -247,6 +287,9 @@ function shMigrate(PDO $pdo): void {
   /* Sổ tay chia mục cha (handbook_cats) — điều con nằm ở mục nào, thứ tự mấy. */
   shAddColumn($pdo, 'handbook',     'cat_id',        'INTEGER NOT NULL DEFAULT 0');
   shAddColumn($pdo, 'handbook',     'pos',           'INTEGER NOT NULL DEFAULT 0');
+  /* Hàng lấy không thu tiền (phòng tóc, phòng tập, tặng khách): method =
+     'free', total = 0, ai lấy ghi ở đây. */
+  shAddColumn($pdo, 'sales',        'free_to',       "TEXT NOT NULL DEFAULT ''");
 
   /* Số điện thoại lưu từ trước có thể còn ở dạng 84xxxxxxxxx. Từ nay chỗ
      đăng nhập đổi +84 về 0, nên số cũ phải đổi theo — không thì đúng người
@@ -566,7 +609,7 @@ function shCurrentUser(): ?array {
   $auth = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
   if (!preg_match('/Bearer\s+([0-9a-f]{64})/i', $auth, $m)) return null;
 
-  $st = db()->prepare('SELECT e.*, s.token_hash
+  $st = db()->prepare('SELECT e.*, s.token_hash, s.last_seen AS phien_luc
                          FROM sessions s
                          JOIN employees e ON e.id = s.employee_id
                         WHERE s.token_hash = ? AND e.active = 1');
@@ -574,8 +617,18 @@ function shCurrentUser(): ?array {
   $row = $st->fetch();
   if (!$row) return null;
 
-  db()->prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?')
-      ->execute([time(), $row['token_hash']]);
+  /* Máy bỏ không quá 90 ngày thì phải đăng nhập lại. Trước đây chỉ cron dọn
+     phiên cũ — chưa đặt cron thì điện thoại bán đi rồi vẫn vào được app. */
+  if (time() - (int)$row['phien_luc'] > SH_PHIEN_NGAY * 86400) {
+    db()->prepare('DELETE FROM sessions WHERE token_hash = ?')->execute([$row['token_hash']]);
+    return null;
+  }
+
+  /* Ghi "dùng lần cuối" mỗi phút một lần thôi. Trước đây lượt gọi nào cũng
+     ghi, kể cả lượt chỉ xem — mọi máy giành nhau khoá ghi cả ngày. */
+  if (time() - (int)$row['phien_luc'] >= 60)
+    db()->prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?')
+        ->execute([time(), $row['token_hash']]);
   return $row;
 }
 
@@ -666,6 +719,15 @@ function shCoBoPhan(int $eid, int $deptId): bool {
    Có dòng riêng cho bộ phận đó thì lấy, không thì lấy hệ số chung của
    người đó. Người chỉ làm một bên không phải khai gì thêm; người làm hai
    bên với hai giá thì khai thêm đúng chỗ khác giá. */
+/* Bộ phận DUY NHẤT của một người; 0 nếu họ làm nhiều bên hoặc chưa gán bên
+   nào. Người làm một bên thì không ai hỏi họ trực bên nào — máy tự điền. */
+function shBpDuyNhat(int $eid): int {
+  $st = db()->prepare('SELECT department_id FROM employee_departments WHERE employee_id = ?');
+  $st->execute([$eid]);
+  $ds = $st->fetchAll(PDO::FETCH_COLUMN);
+  return count($ds) === 1 ? (int)$ds[0] : 0;
+}
+
 function shRate(int $eid, int $deptId = 0): float {
   if ($deptId > 0) {
     $st = db()->prepare('SELECT rate FROM employee_rates
@@ -707,6 +769,16 @@ function shDieuKienCC(): array {
           'du'   => (int)shSetting('cc_du_phut', '5')];
 }
 
+/* Cộng n tháng, ngày không có thì lùi về cuối tháng (31/1 + 1 tháng = 28/2). */
+function shCongThang(string $d, int $n): string {
+  [$y, $m, $dd] = array_map('intval', explode('-', $d));
+  $m += $n;
+  $y += intdiv($m - 1, 12);
+  $m = ($m - 1) % 12 + 1;
+  $dd = min($dd, (int)date('t', mktime(0, 0, 0, $m, 1, $y)));
+  return sprintf('%04d-%02d-%02d', $y, $m, $dd);
+}
+
 /* Số tháng tròn từ ngày bắt đầu tới một ngày. 15/10 → 14/11 = 0, 15/11 = 1. */
 function shSoThangTron(string $tu, string $toi): int {
   if ($tu === '' || $toi < $tu) return -1;
@@ -738,12 +810,7 @@ function shNgayLenLevel(array $emp, string $ngay): string {
   if ($sd === '') return '';
   $m = shSoThangTron($sd, $ngay);
   foreach (shBacLuong() as $b) if ($b['m'] > $m) {
-    $d = date('Y-m-d', strtotime($sd . ' +' . $b['m'] . ' months'));
-    /* strtotime tràn sang tháng sau khi ngày không có (31/1 + 1 tháng) —
-       lùi về ngày cuối tháng cho khớp shSoThangTron. */
-    $muon = date('Y-m', strtotime(substr($sd, 0, 7) . '-01 +' . $b['m'] . ' months'));
-    if (substr($d, 0, 7) !== $muon) $d = date('Y-m-t', strtotime($muon . '-01'));
-    return $d;
+    return shCongThang($sd, $b['m']);      // khớp shSoThangTron
   }
   return '';
 }
@@ -837,17 +904,69 @@ function shCongXet(array $emp, string $month): array {
 function shCaCanXem(int $eid, string $month): array {
   $st = db()->prepare("SELECT id, work_date, clock_in_at, clock_out_at, flags FROM attendance
                         WHERE employee_id = ? AND work_date LIKE ?
-                          AND (clock_out_at IS NULL OR flags LIKE '%TOO_LONG%' OR flags LIKE '%NO_CLOCK_OUT%')
+                          AND (clock_out_at IS NULL OR flags LIKE '%TOO_LONG%' OR flags LIKE '%NO_CLOCK_OUT%' OR flags LIKE '%OUT_LATE%')
                         ORDER BY clock_in_at");
   $st->execute([$eid, $month . '-%']);
   $ra = [];
   foreach ($st->fetchAll() as $a) {
     $mo  = $a['clock_out_at'] === null;
+    if ($mo && shDangLam($a)) continue;      /* đang đứng ca thật, có gì đâu mà sửa */
     $gio = $mo ? 0 : round(((int)$a['clock_out_at'] - (int)$a['clock_in_at']) / 3600, 1);
     $ra[] = ['id' => (int)$a['id'], 'date' => $a['work_date'], 'in' => (int)$a['clock_in_at'], 'hours' => $gio,
-             'kind' => $mo ? 'open' : (strpos((string)$a['flags'], 'TOO_LONG') !== false ? 'long' : 'auto')];
+             'out'  => $mo ? null : date('H:i', (int)$a['clock_out_at']),
+             'kind' => $mo ? 'open' : shLoaiCo((string)$a['flags'])];
   }
   return $ra;
+}
+
+/* Ca đang mở và còn trong độ dài hợp lý = người ta đang làm, không phải quên chấm ra. */
+function shDangLam(array $a): bool {
+  return $a['clock_out_at'] === null && time() - (int)$a['clock_in_at'] <= SH_MAX_SHIFT_HOURS * 3600;
+}
+
+/* Đang trong ca (của đúng tháng này) thì trả giờ vào — bảng lương gửi lúc này
+   sẽ thiếu giờ của ca đó. 0 = không. */
+function shVaoCaLuc(int $eid, string $month): int {
+  $st = db()->prepare('SELECT clock_in_at, clock_out_at FROM attendance WHERE employee_id = ? AND work_date LIKE ? AND clock_out_at IS NULL ORDER BY clock_in_at DESC LIMIT 1');
+  $st->execute([$eid, $month . '-%']);
+  $a = $st->fetch();
+  return $a && shDangLam($a) ? (int)$a['clock_in_at'] : 0;
+}
+
+/* Cờ của một ca cần xem → loại để giao diện chọn câu nhắc. */
+function shLoaiCo(string $flags): string {
+  if (strpos($flags, 'TOO_LONG') !== false) return 'long';
+  return strpos($flags, 'NO_CLOCK_OUT') !== false ? 'auto' : 'late';
+}
+
+/* Ca mà một lần chấm vào thuộc về hết lúc nào (ca chưa hết, có giờ bắt đầu
+   gần giờ vào nhất). 0 = không dính ca nào. */
+function shGioHetCa(int $vao): int {
+  $d = shToday($vao); $kq = 0; $lech = PHP_INT_MAX;
+  foreach (db()->query('SELECT start_time, end_time FROM shifts WHERE active = 1')->fetchAll() as $c) {
+    $bd = strtotime("$d {$c['start_time']}"); $kt = strtotime("$d {$c['end_time']}");
+    if ($kt <= $bd) $kt += 86400;
+    if ($vao >= $kt || abs($vao - $bd) >= $lech) continue;
+    $lech = abs($vao - $bd); $kq = $kt;
+  }
+  return $kq;
+}
+
+/* Một người không thể đứng hai nơi cùng lúc: ca khác của họ đè lên khoảng
+   này (chồng quá 1 phút) thì trả ca đó về. $ra = null: ca đang mở, tính tới
+   bây giờ. Ca 0 giờ do máy tự đóng thì bỏ qua — nó chưa chiếm giờ nào. */
+function shCaTrungGio(int $eid, int $vao, ?int $ra, int $truId = 0): ?array {
+  $st = db()->prepare('SELECT id, work_date, clock_in_at, clock_out_at FROM attendance
+                        WHERE employee_id = ? AND id <> ? AND (clock_out_at IS NULL OR clock_out_at > clock_in_at)
+                          AND clock_in_at < ? AND (clock_out_at IS NULL OR clock_out_at > ?) ORDER BY clock_in_at LIMIT 1');
+  /* Đừng viết COALESCE(clock_out_at, ?) > ?: tham số PDO là CHỮ, so với một
+     biểu thức thì SQLite coi số luôn nhỏ hơn chữ — điều kiện không bao giờ đúng. */
+  $st->execute([$eid, $truId, ($ra ?? time()) - 60, $vao + 60]);
+  return $st->fetch() ?: null;
+}
+function shChuCa(array $a): string {
+  return date('H:i', (int)$a['clock_in_at']) . '–' . ($a['clock_out_at'] !== null ? date('H:i', (int)$a['clock_out_at']) : 'chưa ra')
+       . ' ngày ' . date('d/m', (int)$a['clock_in_at']);
 }
 
 /* Đóng những ca bị bỏ quên (mở quá SH_MAX_SHIFT_HOURS). Trước đây chỉ
@@ -904,6 +1023,42 @@ function shDungThuongTuDong(int $eid): void {
     if (!(int)$tn) $ins->execute([$eid, $m, 'Thâm niên', 'tn', 0, (int)$sort + 1, time()]);
     if (!(int)$cc) $ins->execute([$eid, $m, 'Chuyên cần', 'cc', -1, (int)$sort + 2, time()]);
   }
+}
+
+/* Thêm một dòng dựng sẵn vào bảng lương — CHƯA CÓ thì mới thêm, trong một câu
+   lệnh. Bảng tổng và bảng từng người cùng mở tháng mới một lúc (hai máy, hai
+   thẻ) mà kiểm rồi mới chèn thì đẻ ra hai bộ dòng, trả lương hai lần. */
+function shThemDongLuong(int $eid, string $month, string $label, string $source, int $bp, float $qty, float $rate, int $sort): void {
+  db()->prepare('INSERT INTO payroll_items (employee_id, month, label, source, department_id, qty, rate, sort, created_at)
+                 SELECT ?,?,?,?,?,?,?,?,?
+                  WHERE NOT EXISTS (SELECT 1 FROM payroll_items WHERE employee_id = ? AND month = ? AND source = ?
+                                       AND department_id = ? AND (label = ? OR ? <> \'hours\'))')
+      ->execute([$eid, $month, $label, $source, $bp, $qty, $rate, $sort, time(), $eid, $month, $source, $bp, $label, $source]);
+}
+
+/* Dòng tự tính (thâm niên, chuyên cần, việc ngoài luồng) mỗi tháng chỉ có
+   MỘT dòng. Lỗi cũ ở chỗ lưu hồ sơ đã để lại dòng thâm niên trùng — đọc tới
+   thì BỎ QUA dòng thừa (giữ dòng có ghi chú, không có thì dòng cũ nhất),
+   KHÔNG xoá gì trong kho. Dòng "Thâm niên" gõ tay nằm cạnh dòng tự tính cũng
+   là cùng một khoản: người theo hợp đồng lấy dòng tự tính, người chưa theo
+   hợp đồng lấy dòng gõ tay. */
+function shLaThamNienTay(array $r): bool {
+  return $r['source'] === 'hours' && $r['label'] === 'Thâm niên' && (int)$r['department_id'] === 0;
+}
+function shBoDongTrung(array $rows, bool $hdMoi): array {
+  $giu = []; $tay = false;
+  foreach ($rows as $r) {
+    if (shLaThamNienTay($r)) $tay = true;
+    $s = $r['source'];
+    if (!in_array($s, ['tn', 'cc', 'nl'], true)) continue;
+    if (!isset($giu[$s]) || ($giu[$s]['note'] === '' && $r['note'] !== '')) $giu[$s] = $r;
+  }
+  return array_values(array_filter($rows, function ($r) use ($giu, $tay, $hdMoi) {
+    $s = $r['source'];
+    if (isset($giu[$s]) && (int)$giu[$s]['id'] !== (int)$r['id']) return false;
+    if ($s === 'tn' && !$hdMoi && $tay) return false;
+    return !($hdMoi && isset($giu['tn']) && $r['note'] === '' && shLaThamNienTay($r));
+  }));
 }
 
 /* Giờ công tháng đó, tách theo bộ phận. Trả về [department_id => số giây],
@@ -1172,6 +1327,19 @@ function shDsSaoLuu(): array {
   }
   usort($ds, function ($a, $b) { return strcmp($b['name'], $a['name']); });
   return $ds;
+}
+
+/* Dọn mỗi ngày một lần, đi kèm sao lưu: phiên đăng nhập bỏ lâu, nhật ký quá
+   một năm. Trước đây chỉ cron.php làm, mà máy chủ chưa đặt cron bao giờ. */
+function shDonDep(): array {
+  $ra = [];
+  $st = db()->prepare('DELETE FROM sessions WHERE last_seen < ?');
+  $st->execute([time() - SH_PHIEN_NGAY * 86400]);
+  if ($st->rowCount()) $ra[] = 'xoá ' . $st->rowCount() . ' phiên đăng nhập bỏ lâu';
+  $st = db()->prepare('DELETE FROM audit_log WHERE created_at < ?');
+  $st->execute([time() - 365 * 86400]);
+  if ($st->rowCount()) $ra[] = 'xoá ' . $st->rowCount() . ' dòng nhật ký cũ';
+  return $ra;
 }
 
 /* Giữ: mọi bản trong 7 ngày gần nhất, bản Chủ nhật trong 5 tuần, bản ngày

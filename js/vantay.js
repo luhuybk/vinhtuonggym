@@ -500,7 +500,7 @@ setInterval(async () => {
     if (!m || BAN_WEB.endsWith('?v=' + m[1])) return;
     const hop = document.getElementById('vtHop');
     const ban = VanTay.dung > 0 || (hop && !hop.hidden) || ['INPUT', 'TEXTAREA', 'SELECT'].includes((document.activeElement || {}).tagName)
-      || App.tab === 'giaoca' || Object.keys(App.cart || {}).length;
+      || ['giaoca', 'renew', 'addon', 'memberEdit'].includes(App.tab) || Object.keys(App.cart || {}).length;   /* đang làm phiếu dở */
     if (!ban) location.reload();
   }catch(e){}
 }, 5 * 60000);
