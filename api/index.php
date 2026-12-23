@@ -68,7 +68,7 @@ case 'login': {
   if ($phone === '' || $pin === '')
     out(['ok' => false, 'error' => 'Nhập số điện thoại và mật khẩu.'], 400);
 
-  $left = shLockLeft($phone);
+  $left = shXinThu($phone);
   if ($left > 0)
     out(['ok' => false, 'error' => 'Sai nhiều lần quá. Thử lại sau ' . ceil($left / 60) . ' phút.'], 429);
 
@@ -84,19 +84,26 @@ case 'login': {
      không có cách nào biết mình sai chỗ nào. Chặn dò vẫn giữ nguyên: sai 5
      lần là khoá 5 phút, nên biết số cũng chẳng dò ra mật khẩu. */
   if (!$emp) {
-    shNoteLoginFail($phone);
     out(['ok' => false,
          'error' => 'Không có tài khoản nào dùng số ' . $phone . '. Nhờ quản lý mở mục Nhân viên xem lại số đã lưu.'], 401);
   }
   if ((int)$emp['active'] !== 1) {
-    shNoteLoginFail($phone);
     out(['ok' => false,
          'error' => 'Tài khoản này đang tắt (đã nghỉ việc). Nhờ quản lý bật lại ở mục Nhân viên.'], 401);
   }
-  if (!shVerifyPin($pin, $emp['pin_hash'])) {
-    shNoteLoginFail($phone);
+  if (!shVerifyPin($pin, $emp['pin_hash']))
     out(['ok' => false, 'error' => 'Sai mật khẩu. Quên thì nhờ quản lý đặt lại giúp.'], 401);
-  }
+
+  /* Đúng mật khẩu. Từ đây kiểm và ghi trong một lượt giữ sổ. Trong lúc dò, chủ có thể vừa đổi
+     mật khẩu hay tắt tài khoản này và đã đá mọi máy đang mở: xem lại lần cuối, không thì máy
+     này lọt vào sau. Hai máy cùng vào tài khoản máy quầy thì cũng chỉ một máy được. */
+  db()->beginTransaction();
+  $st = db()->prepare('SELECT pin_hash, active FROM employees WHERE id = ?');
+  $st->execute([(int)$emp['id']]);
+  $nay = $st->fetch();
+  if (!$nay || (int)$nay['active'] !== 1 || $nay['pin_hash'] !== $emp['pin_hash'])
+    out(['ok' => false, 'error' => 'Tài khoản này vừa được đổi. Đăng nhập lại nhé.'], 401);
+  shClearLoginFails($phone);
 
   /* Máy quầy chỉ một thiết bị. Đang có máy đăng nhập rồi thì mật khẩu cũng
      không mở thêm được máy thứ hai — lộ mật khẩu ra ngoài cũng vô ích. Muốn
@@ -108,15 +115,16 @@ case 'login': {
     $cuoi = $st->fetchColumn();
     if ($cuoi !== false) {
       shAudit((int)$emp['id'], 'login_blocked', 'máy quầy đã đăng nhập ở thiết bị khác — chặn mật khẩu từ ' . shClientIp());
+      db()->commit();
       out(['ok' => false, 'code' => 'counter_busy',
            'error' => 'Máy quầy đang đăng nhập trên một thiết bị khác (dùng lần cuối ' . date('H:i d/m', (int)$cuoi) . '). '
                     . 'Mỗi lúc chỉ một máy. Cần chuyển máy thì nhờ chủ / quản lý tạo mã đăng nhập.'], 409);
     }
   }
 
-  shClearLoginFails($phone);
   $token = shNewSession((int)$emp['id']);
   shAudit((int)$emp['id'], 'login');
+  db()->commit();
 
   /* Cùng một máy mà tuần này phải vào lại nhiều lần: trình duyệt của máy đó
      không giữ đăng nhập (tab riêng tư, mở trong Zalo…). Bấm "Thoát" thì phiên
@@ -139,15 +147,13 @@ case 'logout': {
     $mk = shPass((string)inp('mgr_password', ''));
     if ($so === '' || $mk === '')
       out(['ok' => false, 'code' => 'need_manager', 'error' => 'Đăng xuất máy quầy cần số điện thoại + mật khẩu của chủ / quản lý.'], 403);
-    $left = shLockLeft($so);
+    $left = shXinThu($so);
     if ($left > 0) out(['ok' => false, 'error' => 'Sai nhiều lần quá. Thử lại sau ' . ceil($left / 60) . ' phút.'], 429);
     $st = db()->prepare("SELECT * FROM employees WHERE phone = ? AND active = 1 AND deleted = 0 AND role IN ('owner', 'manager')");
     $st->execute([$so]);
     $ql = $st->fetch();
-    if (!$ql || !shVerifyPin($mk, $ql['pin_hash'])) {
-      shNoteLoginFail($so);
+    if (!$ql || !shVerifyPin($mk, $ql['pin_hash']))
       out(['ok' => false, 'error' => 'Sai số hoặc mật khẩu của chủ / quản lý.'], 403);
-    }
     shClearLoginFails($so);
     shAudit((int)$ql['id'], 'counter_logout', 'đăng xuất máy quầy ' . $u['name']);
   }
@@ -176,6 +182,9 @@ case 'counter_code': {
 case 'counter_code_login': {
   $ma = preg_replace('/\D/', '', (string)inp('code', ''));
   if (strlen($ma) !== 6) out(['ok' => false, 'error' => 'Mã gồm 6 chữ số.'], 400);
+  /* So mã và đếm lần sai trong một lượt giữ sổ, không thì bắn cả chùm cùng lúc là thử được
+     nhiều hơn 5 mã. Trả lỗi thì sổ tự bỏ phần đang ghi, nên chỗ nào có ghi phải commit trước. */
+  db()->beginTransaction();
   $left = shLockLeft('ma-may-quay');
   if ($left > 0) out(['ok' => false, 'error' => 'Sai nhiều lần quá. Thử lại sau ' . ceil($left / 60) . ' phút.'], 429);
   $c = json_decode((string)shSetting('counter_login', ''), true);
@@ -185,13 +194,17 @@ case 'counter_code_login': {
     shNoteLoginFail('ma-may-quay');
     $c['sai'] = (int)$c['sai'] + 1;
     shSetSetting('counter_login', $c['sai'] >= 5 ? '' : json_encode($c));
+    db()->commit();
     out(['ok' => false, 'error' => $c['sai'] >= 5 ? 'Sai 5 lần — mã đã bị huỷ, nhờ chủ tạo mã mới.' : 'Sai mã.'], 401);
   }
   shSetSetting('counter_login', '');
   $st = db()->prepare("SELECT * FROM employees WHERE id = ? AND role = 'counter' AND active = 1 AND deleted = 0");
   $st->execute([(int)$c['eid']]);
   $emp = $st->fetch();
-  if (!$emp) out(['ok' => false, 'error' => 'Tài khoản máy quầy không còn dùng được.'], 401);
+  if (!$emp) {
+    db()->commit();
+    out(['ok' => false, 'error' => 'Tài khoản máy quầy không còn dùng được.'], 401);
+  }
   shClearLoginFails('ma-may-quay');
   /* Một thiết bị: vào bằng mã thì máy cũ (nếu còn) văng ra. Nhân viên lấy mã
      mở trên điện thoại riêng thì máy tính ở quầy bị đăng xuất ngay — lộ ra
@@ -199,6 +212,7 @@ case 'counter_code_login': {
   db()->prepare('DELETE FROM sessions WHERE employee_id = ?')->execute([(int)$emp['id']]);
   $token = shNewSession((int)$emp['id'], 'code');
   shAudit((int)$emp['id'], 'login', 'bằng mã máy quầy · ' . shClientIp() . ' · ' . substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 80));
+  db()->commit();
   out(['ok' => true, 'token' => $token, 'user' => ['id' => (int)$emp['id'], 'name' => $emp['name'], 'role' => $emp['role']]]);
 }
 
@@ -210,12 +224,11 @@ case 'change_password': {
   $cu  = shPass((string)inp('old_password', ''));
   $moi = shPass((string)inp('new_password', ''));
 
-  $left = shLockLeft((string)$u['phone']);
+  $left = shXinThu((string)$u['phone']);
   if ($left > 0) out(['ok' => false, 'error' => 'Sai nhiều lần quá. Thử lại sau ' . ceil($left / 60) . ' phút.'], 429);
-  if (!shVerifyPin($cu, $u['pin_hash'])) {
-    shNoteLoginFail((string)$u['phone']);
+  if (!shVerifyPin($cu, $u['pin_hash']))
     out(['ok' => false, 'error' => 'Mật khẩu hiện tại không đúng.'], 401);
-  }
+  shClearLoginFails((string)$u['phone']);
   if (mb_strlen($moi) < SH_MIN_PASSWORD)
     out(['ok' => false, 'error' => 'Mật khẩu mới phải từ ' . SH_MIN_PASSWORD . ' ký tự trở lên.'], 400);
   if ($moi === $cu)
@@ -230,7 +243,6 @@ case 'change_password': {
   db()->prepare('DELETE FROM sessions WHERE employee_id = ? AND token_hash <> ?')
       ->execute([(int)$u['id'], $u['token_hash']]);
 
-  shClearLoginFails((string)$u['phone']);
   shAudit((int)$u['id'], 'change_password');
   out(['ok' => true]);
 }

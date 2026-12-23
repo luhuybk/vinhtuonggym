@@ -660,6 +660,21 @@ function shRequireManager(): array {
 
 /* ---------------- chặn dò PIN ---------------- */
 
+/* Xin một lượt thử mật khẩu. Trả 0 là được thử, và ĐÃ ghi sẵn một lần sai: đúng mật khẩu thì
+   gọi shClearLoginFails() để xoá, sai thì thôi, khỏi ghi nữa. Đang bị khoá thì trả số giây
+   phải chờ.
+
+   Ghi trước chứ không đợi dò xong: dò mật khẩu cố ý chậm, nên cả chùm yêu cầu bắn cùng lúc
+   đều kịp thấy "chưa sai lần nào" và đều được dò (đo 23/12/2026: bắn 60 lần thì dò thật 21,
+   trong khi trần là 5). Dò thì làm sau khi đã nhả sổ, không thì cả app đứng đợi. */
+function shXinThu(string $phone): int {
+  db()->beginTransaction();
+  $left = shLockLeft($phone);
+  if ($left === 0) shNoteLoginFail($phone);
+  db()->commit();
+  return $left;
+}
+
 /* Còn bị khoá thì trả về số giây phải chờ, không thì 0. */
 function shLockLeft(string $phone): int {
   $st = db()->prepare('SELECT locked_until FROM login_attempts WHERE phone = ? AND ip = ?');
